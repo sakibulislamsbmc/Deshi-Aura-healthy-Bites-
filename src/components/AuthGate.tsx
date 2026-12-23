@@ -1,6 +1,7 @@
 import { LogOut, ShieldAlert, Leaf } from 'lucide-react';
 import type { Language } from '@/src/types';
 import { useTranslations } from '@/src/lib/i18n';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthGateProps {
   mode: 'signin' | 'unauthorized';
@@ -93,6 +94,8 @@ export function AuthGate({
                 </svg>
                 <span>{busy ? '...' : t.signInWithGoogle}</span>
               </button>
+
+              <PWAInstallButton lang={lang} variant="inline" />
 
               <p className="mt-5 text-xs text-[#56655D]">
                 {t.currencyNote}

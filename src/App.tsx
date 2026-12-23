@@ -40,6 +40,8 @@ import { useTranslations } from '@/src/lib/i18n';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
 import { AuthGate } from '@/src/components/AuthGate';
 import { Toast, type ToastMessage } from '@/src/components/Toast';
+import { PWAInstallButton } from '@/src/components/PWAInstallButton';
+import { OfflineIndicator } from '@/src/components/OfflineIndicator';
 import { DashboardView } from '@/src/components/DashboardView';
 import { DailyEntryView } from '@/src/components/DailyEntryView';
 import { ProductsView } from '@/src/components/ProductsView';
@@ -327,6 +329,7 @@ function AppShell() {
         </nav>
 
         <div className="p-4 border-t border-[#EFEAE0] space-y-3">
+          <PWAInstallButton lang={lang} variant="sidebar" />
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-xs text-[#56655D] truncate">{t.language}</span>
             <button
@@ -365,7 +368,8 @@ function AppShell() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton lang={lang} variant="compact" />
           <button
             type="button"
             onClick={toggleLanguage}
@@ -477,6 +481,7 @@ function AppShell() {
         </div>
       </nav>
 
+      <OfflineIndicator lang={lang} />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
