@@ -1,0 +1,6 @@
+{
+  "name": "Deshi Aura – Healthy Bites Sales Manager",
+  "description": "Daily sales, product pricing, revenue analytics, and printable PDF/Excel/CSV reporting system for Deshi Aura – Healthy Bites.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

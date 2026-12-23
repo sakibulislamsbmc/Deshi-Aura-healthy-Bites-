@@ -1,0 +1,270 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Identity & Validation Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidProductId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'sakibulislamsbmc@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwnerAdmin() {
+      return isBootstrappedOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner'
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints (synced with firebase-blueprint.json)
+    // ------------------------------------------------------------------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (data.role == 'owner' || data.role == 'admin')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidShopSettings(data) {
+      return data.keys().hasAll(['brandName', 'currency', 'timezone', 'menuSeeded', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'currency', 'timezone', 'menuSeeded', 'updatedBy', 'updatedAt'])
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 100
+        && data.currency == 'BDT'
+        && data.timezone == 'Asia/Dhaka'
+        && data.menuSeeded is bool
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'price', 'isActive', 'sortOrder', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidProductId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('nameBn' in data) || (data.nameBn is string && data.nameBn.size() <= 100))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
+        && data.price is number && data.price >= 0 && data.price <= 100000
+        && data.isActive is bool
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && isValidId(data.createdBy)
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailySale(data) {
+      return data.keys().hasAll([
+          'dateKey', 'totalRevenue', 'totalItems', 'productCount',
+          'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey', 'totalRevenue', 'totalItems', 'productCount',
+          'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidDateKey(data.dateKey)
+        && data.totalRevenue is number && data.totalRevenue >= 0 && data.totalRevenue <= 100000000
+        && data.totalItems is number && data.totalItems >= 0 && data.totalItems <= 1000000
+        && data.productCount is number && data.productCount >= 0 && data.productCount <= 500
+        && data.bestSellerName is string && data.bestSellerName.size() <= 100
+        && data.bestSellerQty is number && data.bestSellerQty >= 0 && data.bestSellerQty <= 1000000
+        && data.notes is string && data.notes.size() <= 500
+        && data.entriesCount is number && data.entriesCount >= 1 && data.entriesCount <= 10000
+        && isValidId(data.createdBy)
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSaleLineItem(data) {
+      return data.keys().hasAll([
+          'dateKey', 'productId', 'productName', 'unitPrice',
+          'quantity', 'subtotal', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dateKey', 'productId', 'productName', 'productNameBn',
+          'unitPrice', 'quantity', 'subtotal', 'updatedBy', 'updatedAt'
+        ])
+        && isValidDateKey(data.dateKey)
+        && isValidProductId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && (!('productNameBn' in data) || (data.productNameBn is string && data.productNameBn.size() <= 100))
+        && data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 100000
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 100000
+        && data.subtotal is number && data.subtotal >= 0
+        && math.abs(data.subtotal - (data.unitPrice * data.quantity)) < 0.01
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{uid} — RBAC Membership (strictly isolated PII)
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && isOwnerAdmin();
+      allow update: if isValidId(uid)
+        && isValidAdminUser(incoming())
+        && isOwnerAdmin()
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'email']);
+      allow delete: if isValidId(uid) && isOwnerAdmin() && uid != request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // /settings/{settingId} — Shop Settings & One-Time Seed Sentinel
+    // ------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'shop' && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && settingId == 'shop'
+        && isValidShopSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(settingId)
+        && settingId == 'shop'
+        && isValidShopSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'menuSeeded', 'updatedBy', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // /products/{productId} — Master Menu Catalog
+    // ------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isValidProductId(productId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidProductId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == productId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidProductId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder', 'updatedBy', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidProductId(productId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /dailySales/{dateKey} — Daily Sales Summary (1 doc per Asia/Dhaka date)
+    // ------------------------------------------------------------------
+    match /dailySales/{dateKey} {
+      allow get: if isValidDateKey(dateKey) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidDateKey(dateKey)
+        && isValidDailySale(incoming())
+        && incoming().dateKey == dateKey
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidDateKey(dateKey)
+        && isValidDailySale(incoming())
+        && incoming().dateKey == existing().dateKey
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalRevenue', 'totalItems', 'productCount',
+          'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
+          'updatedBy', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidDateKey(dateKey) && isAdmin();
+
+      // Child subcollection preserving unit price at time of sale
+      match /items/{productId} {
+        allow get: if isValidDateKey(dateKey) && isValidProductId(productId) && isAdmin();
+        allow list: if isValidDateKey(dateKey) && isAdmin();
+        allow create: if isValidDateKey(dateKey)
+          && isValidProductId(productId)
+          && isValidSaleLineItem(incoming())
+          && incoming().dateKey == dateKey
+          && incoming().productId == productId
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/dailySales/$(dateKey));
+        allow update: if isValidDateKey(dateKey)
+          && isValidProductId(productId)
+          && isValidSaleLineItem(incoming())
+          && incoming().dateKey == existing().dateKey
+          && incoming().productId == existing().productId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'productName', 'productNameBn', 'unitPrice', 'quantity', 'subtotal', 'updatedBy', 'updatedAt'
+          ])
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/dailySales/$(dateKey));
+        allow delete: if isValidDateKey(dateKey) && isValidProductId(productId) && isAdmin();
+      }
+    }
+
+    // Collection-group read rule for fast range-based weekly/monthly reporting
+    match /{path=**}/items/{itemId} {
+      allow list: if isAdmin();
+    }
+  }
+}
