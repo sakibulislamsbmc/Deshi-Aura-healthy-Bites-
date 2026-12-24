@@ -200,6 +200,87 @@ export interface SaleLineItem {
   updatedAt?: Timestamp | null;
 }
 
+export type OrderChannel = 'online' | 'offline';
+
+export type PaymentMethod = 'cash' | 'bkash' | 'nagad' | 'card';
+
+export const PAYMENT_METHODS: Array<{
+  id: PaymentMethod;
+  en: string;
+  bn: string;
+}> = [
+  { id: 'cash', en: 'Cash', bn: 'ক্যাশ' },
+  { id: 'bkash', en: 'bKash', bn: 'বিকাশ' },
+  { id: 'nagad', en: 'Nagad', bn: 'নগদ' },
+  { id: 'card', en: 'Card / Bank', bn: 'কার্ড / ব্যাংক' },
+];
+
+export interface PosOrderItem {
+  productId: string;
+  productName: string;
+  productNameBn: string;
+  unitPrice: number;
+  quantity: number;
+  subtotal: number;
+}
+
+export interface PosOrder {
+  id: string;
+  orderNumber: string;
+  dateKey: string;
+  shift: SaleShift;
+  /** Primary / first product fields kept for backward compatibility */
+  productId: string;
+  productName: string;
+  productNameBn: string;
+  unitPrice: number;
+  quantity: number;
+  /** Multi-item customer order lines (1 or more items) */
+  items?: PosOrderItem[];
+  totalQty?: number;
+  /** Grand total of the entire order */
+  subtotal: number;
+  channel: OrderChannel;
+  paymentMethod: PaymentMethod;
+  customerName: string;
+  customerDetails: string;
+  notes: string;
+  partnerId: string;
+  partnerName: string;
+  createdAtMs: number;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export function getOrderItems(order: PosOrder): PosOrderItem[] {
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    return order.items;
+  }
+  return [
+    {
+      productId: order.productId,
+      productName: order.productName,
+      productNameBn: order.productNameBn || '',
+      unitPrice: order.unitPrice,
+      quantity: order.quantity,
+      subtotal: order.subtotal,
+    },
+  ];
+}
+
+export interface PosOrderInput {
+  dateKey: string;
+  shift: SaleShift;
+  items: PosOrderItem[];
+  channel: OrderChannel;
+  paymentMethod: PaymentMethod;
+  customerName: string;
+  customerDetails: string;
+  notes: string;
+}
+
 export interface ExpenseRecord {
   id: string;
   dateKey: string;

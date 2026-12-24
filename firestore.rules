@@ -261,6 +261,59 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrderChannel(channel) {
+      return channel == 'online' || channel == 'offline';
+    }
+
+    function isValidPaymentMethod(method) {
+      return method in ['cash', 'bkash', 'nagad', 'card'];
+    }
+
+    function isValidPosOrder(data) {
+      return data.keys().hasAll([
+          'id', 'orderNumber', 'dateKey', 'shift', 'productId', 'productName',
+          'productNameBn', 'unitPrice', 'quantity', 'subtotal', 'channel',
+          'paymentMethod', 'customerName', 'customerDetails', 'notes',
+          'partnerId', 'partnerName', 'createdAtMs', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderNumber', 'dateKey', 'shift', 'productId', 'productName',
+          'productNameBn', 'unitPrice', 'quantity', 'totalQty', 'items', 'subtotal', 'channel',
+          'paymentMethod', 'customerName', 'customerDetails', 'notes',
+          'partnerId', 'partnerName', 'createdAtMs', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidProductId(data.id)
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 32
+        && isValidDateKey(data.dateKey)
+        && isValidShift(data.shift)
+        && isValidProductId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+        && data.productNameBn is string && data.productNameBn.size() <= 100
+        && data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 100000
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 100000
+        && (!('totalQty' in data) || (data.totalQty is number && data.totalQty >= 1 && data.totalQty <= 100000))
+        && (!('items' in data) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 50))
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000
+        && (
+          ('items' in data && data.items is list && data.items.size() >= 1)
+          || math.abs(data.subtotal - (data.unitPrice * data.quantity)) < 0.01
+        )
+        && isValidOrderChannel(data.channel)
+        && isValidPaymentMethod(data.paymentMethod)
+        && data.customerName is string && data.customerName.size() <= 100
+        && data.customerDetails is string && data.customerDetails.size() <= 240
+        && data.notes is string && data.notes.size() <= 300
+        && isValidProductId(data.partnerId)
+        && data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 100
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && isValidId(data.createdBy)
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // /admins/{uid}
     // ------------------------------------------------------------------
@@ -483,6 +536,23 @@ service cloud.firestore {
         ])
         && isAdmin();
       allow delete: if isValidProductId(drawingId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /orders/{orderId} — Individual POS Orders & Label Records
+    // ------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow get: if isValidProductId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidProductId(orderId)
+        && isValidPosOrder(incoming())
+        && incoming().id == orderId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidProductId(orderId) && isAdmin();
     }
   }
 }

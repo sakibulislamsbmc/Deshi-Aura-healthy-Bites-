@@ -1,5 +1,5 @@
-import type { ExpenseCategory, Language } from '@/src/types';
-import { EXPENSE_CATEGORIES } from '@/src/types';
+import type { ExpenseCategory, Language, OrderChannel, PaymentMethod } from '@/src/types';
+import { EXPENSE_CATEGORIES, PAYMENT_METHODS } from '@/src/types';
 
 export const TRANSLATIONS = {
   en: {
@@ -92,6 +92,41 @@ export const TRANSLATIONS = {
     noActiveProducts: 'No active products found.',
     goToProducts: 'Manage Products',
     loadingDate: 'Loading date record...',
+    // POS Individual Orders
+    posQuickOrder: 'New Order',
+    posBulkSheet: 'Shift Totals',
+    selectProductLabel: 'Select Product',
+    selectProductPlaceholder: '-- Choose a product --',
+    orderChannelLabel: 'Order Type',
+    channelOffline: 'Offline',
+    channelOnline: 'Online',
+    paymentMethodLabel: 'Payment Method',
+    customerNameLabel: 'Customer Name (Optional)',
+    customerNamePlaceholder: 'e.g., Rahim Ahmed',
+    customerDetailsLabel: 'Phone / Address / Details (Optional)',
+    customerDetailsPlaceholder: 'e.g., 017XX-XXXXXX, delivery note...',
+    orderNoteLabel: 'Order Note (Optional)',
+    orderNotePlaceholder: 'e.g., Less sugar, extra spoon...',
+    saveOrderBtn: 'Save Order',
+    saveAndPrintBtn: 'Save & Print Label',
+    orderSavedSuccess: 'Order saved successfully.',
+    orderDeletedSuccess: 'Order deleted.',
+    todaysOrdersTitle: 'Saved Orders',
+    noOrdersForDate: 'No individual orders recorded for this date yet.',
+    orderNumberLabel: 'Order #',
+    printLabel: 'Print Label',
+    previewLabel: 'Preview Label',
+    labelSize58: '58mm Thermal',
+    labelSize80: '80mm Receipt',
+    orderHistoryTab: 'Order History',
+    dailySummaryTab: 'Daily Summary',
+    allChannels: 'All Orders',
+    allPayments: 'All Payments',
+    searchOrdersPlaceholder: 'Search order #, customer, product...',
+    confirmDeleteOrderTitle: 'Delete This Order?',
+    confirmDeleteOrderDesc: 'Deleting this order will also deduct its quantity and amount from the daily sales total.',
+    orderTotalLabel: 'Order Total',
+    thankYouLabel: 'Thank you for choosing Healthy Bites!',
     // Expenses & Drawings
     expensesTitle: 'Expenses & Partner Drawings',
     expensesSubtitle: 'Log daily market/grocery costs and track personal withdrawals separately so business profit stays exact.',
@@ -298,6 +333,41 @@ export const TRANSLATIONS = {
     noActiveProducts: 'কোনো সক্রিয় পণ্য নেই।',
     goToProducts: 'পণ্য পরিচালনা',
     loadingDate: 'তারিখের তথ্য লোড হচ্ছে...',
+    // POS Individual Orders
+    posQuickOrder: 'নতুন অর্ডার',
+    posBulkSheet: 'শিফট সামারি',
+    selectProductLabel: 'পণ্য নির্বাচন করুন',
+    selectProductPlaceholder: '-- একটি পণ্য সিলেক্ট করুন --',
+    orderChannelLabel: 'অর্ডারের ধরন',
+    channelOffline: 'অফলাইন',
+    channelOnline: 'অনলাইন',
+    paymentMethodLabel: 'পেমেন্ট মাধ্যম',
+    customerNameLabel: 'কাস্টমারের নাম (ঐচ্ছিক)',
+    customerNamePlaceholder: 'যেমন: রহিম আহমেদ',
+    customerDetailsLabel: 'মোবাইল / ঠিকানা / বিবরণ (ঐচ্ছিক)',
+    customerDetailsPlaceholder: 'যেমন: 017XX-XXXXXX, ডেলিভারি নোট...',
+    orderNoteLabel: 'অর্ডার নোট (ঐচ্ছিক)',
+    orderNotePlaceholder: 'যেমন: চিনি কম, অতিরিক্ত চামচ...',
+    saveOrderBtn: 'অর্ডার সেভ করুন',
+    saveAndPrintBtn: 'সেভ ও লেবেল প্রিন্ট',
+    orderSavedSuccess: 'অর্ডার সফলভাবে সংরক্ষিত হয়েছে।',
+    orderDeletedSuccess: 'অর্ডার মুছে ফেলা হয়েছে।',
+    todaysOrdersTitle: 'সংরক্ষিত অর্ডারসমূহ',
+    noOrdersForDate: 'এই তারিখে এখনো কোনো একক অর্ডার নেই।',
+    orderNumberLabel: 'অর্ডার নং',
+    printLabel: 'লেবেল প্রিন্ট',
+    previewLabel: 'লেবেল দেখুন',
+    labelSize58: '৫৮মিমি লেবেল',
+    labelSize80: '৮০মিমি রসিদ',
+    orderHistoryTab: 'অর্ডার হিস্ট্রি',
+    dailySummaryTab: 'দৈনিক হিসাব',
+    allChannels: 'সব অর্ডার',
+    allPayments: 'সব পেমেন্ট',
+    searchOrdersPlaceholder: 'অর্ডার নং, কাস্টমার বা পণ্য খুঁজুন...',
+    confirmDeleteOrderTitle: 'এই অর্ডারটি মুছে ফেলবেন?',
+    confirmDeleteOrderDesc: 'অর্ডারটি মুছলে ওই দিনের মোট বিক্রয় থেকেও এর পরিমাণ ও টাকা কমে যাবে।',
+    orderTotalLabel: 'মোট মূল্য',
+    thankYouLabel: 'হেলদি বাইটস বেছে নেওয়ার জন্য ধন্যবাদ!',
     // Expenses & Drawings
     expensesTitle: 'দৈনিক খরচ ও পার্টনার উত্তোলন',
     expensesSubtitle: 'বাজার ও অন্যান্য দৈনিক খরচ এবং পার্টনারদের ব্যক্তিগত উত্তোলন আলাদাভাবে হিসাব রাখুন যেন প্রকৃত প্রফিট সঠিক থাকে।',
@@ -438,4 +508,15 @@ export function getExpenseCategoryLabel(category: ExpenseCategory, lang: Languag
   const found = EXPENSE_CATEGORIES.find((c) => c.id === category);
   if (!found) return category;
   return lang === 'bn' ? found.bn : found.en;
+}
+
+export function getPaymentMethodLabel(method: PaymentMethod, lang: Language): string {
+  const found = PAYMENT_METHODS.find((m) => m.id === method);
+  if (!found) return method;
+  return lang === 'bn' ? found.bn : found.en;
+}
+
+export function getOrderChannelLabel(channel: OrderChannel, lang: Language): string {
+  if (channel === 'online') return lang === 'bn' ? 'অনলাইন' : 'Online';
+  return lang === 'bn' ? 'অফলাইন' : 'Offline';
 }

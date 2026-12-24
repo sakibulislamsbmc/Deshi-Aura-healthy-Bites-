@@ -27,6 +27,7 @@ import type {
   Language,
   PartnerDrawing,
   PartnerProfile,
+  PosOrder,
   Product,
   SaleLineItem,
 } from '@/src/types';
@@ -43,6 +44,7 @@ import {
   fetchDrawings,
   fetchExpenses,
   fetchLineItemsInRange,
+  fetchOrders,
   fetchPartners,
   fetchProducts,
 } from '@/src/lib/salesService';
@@ -95,6 +97,7 @@ function AppShell() {
   const [partners, setPartners] = useState<PartnerProfile[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
+  const [orders, setOrders] = useState<PosOrder[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [drawings, setDrawings] = useState<PartnerDrawing[]>([]);
   const [currentMonthItems, setCurrentMonthItems] = useState<SaleLineItem[]>([]);
@@ -144,6 +147,7 @@ function AppShell() {
       if (snap.partners.length > 0) setPartners(snap.partners);
       if (snap.products.length > 0) setProducts(snap.products);
       if (snap.sales.length > 0) setSales(snap.sales);
+      if (snap.orders.length > 0) setOrders(snap.orders);
       if (snap.expenses.length > 0) setExpenses(snap.expenses);
       if (snap.drawings.length > 0) setDrawings(snap.drawings);
       setAuthReady(true);
@@ -166,6 +170,7 @@ function AppShell() {
         setPartners([]);
         setProducts([]);
         setSales([]);
+        setOrders([]);
         setExpenses([]);
         setDrawings([]);
         setCurrentMonthItems([]);
@@ -223,6 +228,7 @@ function AppShell() {
         loadedPartners,
         loadedProducts,
         loadedSales,
+        loadedOrders,
         loadedExpenses,
         loadedDrawings,
         loadedMonthItems,
@@ -230,6 +236,7 @@ function AppShell() {
         fetchPartners(),
         fetchProducts(),
         fetchDailySales(400),
+        fetchOrders(1000),
         fetchExpenses(1000),
         fetchDrawings(500),
         fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
@@ -238,6 +245,7 @@ function AppShell() {
       setPartners(loadedPartners);
       setProducts(loadedProducts);
       setSales(loadedSales);
+      setOrders(loadedOrders);
       setExpenses(loadedExpenses);
       setDrawings(loadedDrawings);
       setCurrentMonthItems(loadedMonthItems);
@@ -271,13 +279,16 @@ function AppShell() {
     const today = getDhakaToday();
     const [y, m] = today.split('-').map(Number);
     const curMonth = getMonthRange(y, m);
-    const [loadedSales, loadedExpenses, loadedDrawings, loadedMonthItems] = await Promise.all([
-      fetchDailySales(400),
-      fetchExpenses(1000),
-      fetchDrawings(500),
-      fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
-    ]);
+    const [loadedSales, loadedOrders, loadedExpenses, loadedDrawings, loadedMonthItems] =
+      await Promise.all([
+        fetchDailySales(400),
+        fetchOrders(1000),
+        fetchExpenses(1000),
+        fetchDrawings(500),
+        fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
+      ]);
     setSales(loadedSales);
+    setOrders(loadedOrders);
     setExpenses(loadedExpenses);
     setDrawings(loadedDrawings);
     setCurrentMonthItems(loadedMonthItems);
@@ -358,6 +369,22 @@ function AppShell() {
   function handleSaleDeleted(dateKey: string) {
     setSales((prev) => prev.filter((s) => s.dateKey !== dateKey));
     setCurrentMonthItems((prev) => prev.filter((i) => i.dateKey !== dateKey));
+  }
+
+  function handleOrderCreated(order: PosOrder, summary: DailySale, items: SaleLineItem[]) {
+    setOrders((prev) =>
+      [order, ...prev.filter((o) => o.id !== order.id)].sort(
+        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
+      ),
+    );
+    handleSaleSaved(summary, items);
+  }
+
+  function handleOrderDeleted(orderId: string, summary: DailySale | null, items: SaleLineItem[]) {
+    setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    if (summary) {
+      handleSaleSaved(summary, items);
+    }
   }
 
   if (!authReady || checkingAdmin) {
@@ -443,7 +470,7 @@ function AppShell() {
   const moreActive = view === 'products' || view === 'history' || view === 'partners';
 
   return (
-    <div className="min-h-screen text-[#1A2921] flex flex-col lg:flex-row">
+    <div className="app-shell-print-hide min-h-screen text-[#1A2921] flex flex-col lg:flex-row">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 glass-sidebar lg:fixed lg:inset-y-0 lg:left-0 z-30 no-print">
         <div className="px-6 py-5 border-b border-[#143D2B]/8 flex items-center gap-3">
@@ -574,9 +601,13 @@ function AppShell() {
               activePartner={activePartner}
               products={products}
               expenses={expenses}
+              orders={orders}
               selectedDate={entryDate}
               onChangeDate={setEntryDate}
               onSaved={handleSaleSaved}
+              onSaleDeleted={handleSaleDeleted}
+              onOrderCreated={handleOrderCreated}
+              onOrderDeleted={handleOrderDeleted}
               onNotify={notify}
               onGoToProducts={() => handleNavigate('products')}
             />
@@ -622,11 +653,13 @@ function AppShell() {
               lang={lang}
               isOwner={isOwner}
               sales={sales}
+              orders={orders}
               expenses={expenses}
               products={products}
               loading={loadingData}
               onEditDate={handleGoToEntry}
               onDeleted={handleSaleDeleted}
+              onOrderDeleted={handleOrderDeleted}
               onNotify={notify}
             />
           )}

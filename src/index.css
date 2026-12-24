@@ -200,3 +200,55 @@
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* Dedicated thermal / sticker label printing mode (58mm & 80mm) */
+@media print {
+  body.printing-pos-label {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.printing-pos-label .app-shell-print-hide,
+  body.printing-pos-label .pos-modal-chrome {
+    display: none !important;
+  }
+
+  body.printing-pos-label #pos-label-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-pos-label #pos-thermal-label-root {
+    margin: 0 auto !important;
+    border: 1px dashed #111111 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-pos-label #pos-thermal-label-root.label-58 {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    padding: 3mm !important;
+    font-size: 10px !important;
+  }
+
+  body.printing-pos-label #pos-thermal-label-root.label-80 {
+    width: 74mm !important;
+    max-width: 74mm !important;
+    padding: 4mm !important;
+    font-size: 12px !important;
+  }
+}
+
+#pos-label-print-portal {
+  display: none;
+}

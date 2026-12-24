@@ -163,6 +163,58 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "dateKey", "partnerId", "partnerName", "amount", "reason", "recordedByPartnerId", "recordedByName", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "PosOrder": {
+      "title": "PosOrder",
+      "description": "Individual customer POS order supporting one or multiple menu products, channel (online/offline), payment method, optional customer profile details, and thermal sticker label printing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "shift": { "type": "string", "enum": ["morning", "afternoon"] },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "productNameBn": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "unitPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "totalQty": { "type": "number" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "productId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+              "productName": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "productNameBn": { "type": "string", "minLength": 0, "maxLength": 100 },
+              "unitPrice": { "type": "number" },
+              "quantity": { "type": "number" },
+              "subtotal": { "type": "number" }
+            },
+            "required": ["productId", "productName", "productNameBn", "unitPrice", "quantity", "subtotal"]
+          }
+        },
+        "subtotal": { "type": "number" },
+        "channel": { "type": "string", "enum": ["online", "offline"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bkash", "nagad", "card"] },
+        "customerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "customerDetails": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "partnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAtMs": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "orderNumber", "dateKey", "shift", "productId", "productName",
+        "productNameBn", "unitPrice", "quantity", "subtotal", "channel",
+        "paymentMethod", "customerName", "customerDetails", "notes",
+        "partnerId", "partnerName", "createdAtMs", "createdBy", "updatedBy",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -201,6 +253,10 @@
     "/drawings/{drawingId}": {
       "schema": { "$ref": "#/entities/PartnerDrawing" },
       "description": "Partner personal cash withdrawal records."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PosOrder" },
+      "description": "Individual POS orders for order-level tracking, history preview, and thermal label printing."
     }
   }
 }

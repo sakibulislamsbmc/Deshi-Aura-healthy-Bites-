@@ -1,26 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Search,
   Eye,
-  Pencil,
-  Trash2,
-  X,
-  Loader2,
   FileDown,
+  Layers,
+  Loader2,
+  Pencil,
+  Printer,
+  Search,
   Sun,
   Sunset,
-  Layers,
+  Trash2,
+  X,
 } from 'lucide-react';
-import type {
-  DailySale,
-  ExpenseRecord,
-  Language,
-  Product,
-  SaleLineItem,
+import {
+  PAYMENT_METHODS,
+  getOrderItems,
+  type DailySale,
+  type ExpenseRecord,
+  type Language,
+  type OrderChannel,
+  type PaymentMethod,
+  type PosOrder,
+  type Product,
+  type SaleLineItem,
+  type SaleShift,
 } from '@/src/types';
 import { formatBDT, formatCount, formatDateDisplay } from '@/src/lib/dates';
 import {
   deleteDailySale,
+  deletePosOrder,
   fetchDailySaleByDate,
   fetchLineItemsInRange,
 } from '@/src/lib/salesService';
@@ -31,38 +39,71 @@ import {
 } from '@/src/lib/analytics';
 import { exportReportPDF } from '@/src/lib/exporters';
 import { extractFriendlyErrorMessage } from '@/src/lib/firebase';
-import { getDisplayProductName, useTranslations } from '@/src/lib/i18n';
+import {
+  getDisplayProductName,
+  getOrderChannelLabel,
+  getPaymentMethodLabel,
+  useTranslations,
+} from '@/src/lib/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GlassIcon } from './GlassIcon';
+import { OrderLabelModal } from './OrderLabelModal';
+
+type HistoryTab = 'orders' | 'daily';
 
 interface HistoryViewProps {
   lang: Language;
   isOwner: boolean;
   sales: DailySale[];
+  orders: PosOrder[];
   expenses: ExpenseRecord[];
   products: Product[];
   loading: boolean;
   onEditDate: (dateKey: string) => void;
   onDeleted: (dateKey: string) => void;
+  onOrderDeleted: (orderId: string, summary: DailySale | null, items: SaleLineItem[]) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
+}
+
+function formatTimeShort(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
 }
 
 export function HistoryView({
   lang,
   isOwner,
   sales,
+  orders,
   expenses,
   products,
   loading,
   onEditDate,
   onDeleted,
+  onOrderDeleted,
   onNotify,
 }: HistoryViewProps) {
   const t = useTranslations(lang);
+  const [tab, setTab] = useState<HistoryTab>('orders');
+
+  // Shared & daily filters
   const [dateSearch, setDateSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [productFilter, setProductFilter] = useState('all');
+
+  // Individual order filters
+  const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
+  const [shiftFilter, setShiftFilter] = useState<'all' | SaleShift>('all');
 
   const [matchingDatesByProduct, setMatchingDatesByProduct] = useState<Set<string> | null>(null);
   const [loadingProductFilter, setLoadingProductFilter] = useState(false);
@@ -72,7 +113,9 @@ export function HistoryView({
   const [inspectItems, setInspectItems] = useState<SaleLineItem[]>([]);
   const [loadingInspect, setLoadingInspect] = useState(false);
 
+  const [labelOrder, setLabelOrder] = useState<PosOrder | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DailySale | null>(null);
+  const [deleteOrderTarget, setDeleteOrderTarget] = useState<PosOrder | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const expensesByDate = useMemo(() => {
@@ -83,9 +126,9 @@ export function HistoryView({
     return map;
   }, [expenses]);
 
-  // Query line items when filtering by a specific product
+  // Query line items when filtering daily summaries by a specific product
   useEffect(() => {
-    if (productFilter === 'all') {
+    if (tab !== 'daily' || productFilter === 'all') {
       setMatchingDatesByProduct(null);
       return;
     }
@@ -117,9 +160,62 @@ export function HistoryView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productFilter, fromDate, toDate]);
+  }, [tab, productFilter, fromDate, toDate]);
 
-  const filtered = useMemo(() => {
+  const filteredOrders = useMemo(() => {
+    const q = dateSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (fromDate && o.dateKey < fromDate) return false;
+      if (toDate && o.dateKey > toDate) return false;
+      const ordItems = getOrderItems(o);
+      if (productFilter !== 'all' && !ordItems.some((it) => it.productId === productFilter)) {
+        return false;
+      }
+      if (channelFilter !== 'all' && o.channel !== channelFilter) return false;
+      if (paymentFilter !== 'all' && o.paymentMethod !== paymentFilter) return false;
+      if (shiftFilter !== 'all' && o.shift !== shiftFilter) return false;
+      if (q) {
+        const disp = formatDateDisplay(o.dateKey).toLowerCase();
+        const itemNames = ordItems.map((it) => `${it.productName} ${it.productNameBn}`).join(' ');
+        const hay = [
+          o.orderNumber,
+          disp,
+          o.dateKey,
+          itemNames,
+          o.customerName,
+          o.customerDetails,
+          o.notes,
+          o.partnerName,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [orders, dateSearch, fromDate, toDate, productFilter, channelFilter, paymentFilter, shiftFilter]);
+
+  const orderTotals = useMemo(() => {
+    let total = 0;
+    let online = 0;
+    let offline = 0;
+    let qty = 0;
+    for (const o of filteredOrders) {
+      total += o.subtotal;
+      const ordItems = getOrderItems(o);
+      qty += o.totalQty || ordItems.reduce((s, it) => s + it.quantity, 0);
+      if (o.channel === 'online') online += o.subtotal;
+      else offline += o.subtotal;
+    }
+    return {
+      total: Math.round(total * 100) / 100,
+      online: Math.round(online * 100) / 100,
+      offline: Math.round(offline * 100) / 100,
+      qty,
+    };
+  }, [filteredOrders]);
+
+  const filteredDaily = useMemo(() => {
     const q = dateSearch.trim().toLowerCase();
     return sales.filter((s) => {
       if (fromDate && s.dateKey < fromDate) return false;
@@ -154,7 +250,7 @@ export function HistoryView({
     }
   }
 
-  async function handleConfirmDelete() {
+  async function handleConfirmDeleteDaily() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
@@ -173,27 +269,63 @@ export function HistoryView({
     }
   }
 
+  async function handleConfirmDeleteOrder() {
+    if (!deleteOrderTarget) return;
+    setDeleting(true);
+    try {
+      const { summary, items } = await fetchDailySaleByDate(deleteOrderTarget.dateKey);
+      const res = await deletePosOrder({
+        order: deleteOrderTarget,
+        existingSummary: summary,
+        existingItems: items,
+      });
+      const removedId = deleteOrderTarget.id;
+      const dateKey = deleteOrderTarget.dateKey;
+      setDeleteOrderTarget(null);
+      onOrderDeleted(removedId, res.summary, res.items);
+      if (!res.summary) {
+        onDeleted(dateKey);
+      }
+      onNotify('success', t.orderDeletedSuccess);
+    } catch (err) {
+      onNotify('error', extractFriendlyErrorMessage(err, t.errorGeneric));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   function clearFilters() {
     setDateSearch('');
     setFromDate('');
     setToDate('');
     setProductFilter('all');
+    setChannelFilter('all');
+    setPaymentFilter('all');
+    setShiftFilter('all');
   }
 
-  const hasFilters = Boolean(dateSearch || fromDate || toDate || productFilter !== 'all');
+  const hasFilters = Boolean(
+    dateSearch ||
+      fromDate ||
+      toDate ||
+      productFilter !== 'all' ||
+      channelFilter !== 'all' ||
+      paymentFilter !== 'all' ||
+      shiftFilter !== 'all',
+  );
 
   const filteredRevenue = useMemo(
-    () => filtered.reduce((sum, s) => sum + s.totalRevenue, 0),
-    [filtered],
+    () => filteredDaily.reduce((sum, s) => sum + s.totalRevenue, 0),
+    [filteredDaily],
   );
   const filteredExpenses = useMemo(
-    () => filtered.reduce((sum, s) => sum + (expensesByDate.get(s.dateKey) || 0), 0),
-    [filtered, expensesByDate],
+    () => filteredDaily.reduce((sum, s) => sum + (expensesByDate.get(s.dateKey) || 0), 0),
+    [filteredDaily, expensesByDate],
   );
   const filteredProfit = Math.round((filteredRevenue - filteredExpenses) * 100) / 100;
   const filteredItems = useMemo(
-    () => filtered.reduce((sum, s) => sum + s.totalItems, 0),
-    [filtered],
+    () => filteredDaily.reduce((sum, s) => sum + s.totalItems, 0),
+    [filteredDaily],
   );
 
   const inspectExpenses = useMemo(
@@ -221,194 +353,381 @@ export function HistoryView({
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#143D2B] tracking-tight">
             {t.historyTitle}
           </h1>
-          <p className="mt-1 text-sm text-[#56655D]">{t.historySubtitle}</p>
+          <p className="mt-1 text-sm text-[#56655D]">
+            {lang === 'bn'
+              ? 'প্রতিটি একক অর্ডার দেখুন, লেবেল প্রিন্ট করুন অথবা দৈনিক সারসংক্ষেপ যাচাই করুন।'
+              : 'Preview individual orders, print thermal labels, or audit daily summaries.'}
+          </p>
         </div>
 
         <div className="text-right font-mono tabular-nums">
-          <p className={`text-lg font-bold ${filteredProfit >= 0 ? 'text-[#143D2B]' : 'text-red-700'}`}>
-            {t.profitLabel}: {formatBDT(filteredProfit)}
-          </p>
-          <p className="text-xs text-[#56655D]">
-            {formatBDT(filteredRevenue)} − {formatBDT(filteredExpenses)} · {formatCount(filteredItems)} {t.pieces}
-          </p>
+          {tab === 'orders' ? (
+            <>
+              <p className="text-lg font-bold text-[#143D2B]">
+                {formatBDT(orderTotals.total)}
+              </p>
+              <p className="text-xs text-[#56655D]">
+                {t.channelOffline}: {formatBDT(orderTotals.offline)} · {t.channelOnline}:{' '}
+                {formatBDT(orderTotals.online)}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className={`text-lg font-bold ${filteredProfit >= 0 ? 'text-[#143D2B]' : 'text-red-700'}`}>
+                {t.profitLabel}: {formatBDT(filteredProfit)}
+              </p>
+              <p className="text-xs text-[#56655D]">
+                {formatBDT(filteredRevenue)} − {formatBDT(filteredExpenses)} · {formatCount(filteredItems)} {t.pieces}
+              </p>
+            </>
+          )}
         </div>
       </section>
+
+      {/* Segmented Switcher: Individual Orders vs Daily Summary */}
+      <div className="inline-flex p-1 glass-seg rounded-2xl gap-1">
+        <button
+          type="button"
+          onClick={() => setTab('orders')}
+          className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            tab === 'orders' ? 'glass-seg-active text-[#143D2B]' : 'text-[#52645A]'
+          }`}
+        >
+          {t.orderHistoryTab} ({orders.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('daily')}
+          className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            tab === 'daily' ? 'glass-seg-active text-[#143D2B]' : 'text-[#52645A]'
+          }`}
+        >
+          {t.dailySummaryTab} ({sales.length})
+        </button>
+      </div>
 
       {/* Filter Bar */}
-      <section className="glass-card rounded-3xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-        <div className="lg:col-span-3">
-          <label className="block text-[11px] font-medium text-[#52645A] mb-1">
-            {t.searchByDate}
-          </label>
-          <div className="relative">
-            <Search className="w-4 h-4 text-[#52645A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <section className="glass-card rounded-3xl p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          <div className="lg:col-span-3">
+            <label className="block text-[11px] font-medium text-[#52645A] mb-1">
+              {tab === 'orders' ? t.searchOrdersPlaceholder : t.searchByDate}
+            </label>
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#52645A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={dateSearch}
+                onChange={(e) => setDateSearch(e.target.value)}
+                placeholder={tab === 'orders' ? t.searchOrdersPlaceholder : '23/12/2026'}
+                className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-white/75 border border-white/85 text-sm text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+              />
+            </div>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-medium text-[#52645A] mb-1">{t.fromDate}</label>
             <input
-              type="search"
-              value={dateSearch}
-              onChange={(e) => setDateSearch(e.target.value)}
-              placeholder="23/12/2026"
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-white/75 border border-white/85 text-sm font-mono text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm font-mono text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
             />
           </div>
-        </div>
 
-        <div className="lg:col-span-2">
-          <label className="block text-[11px] font-medium text-[#52645A] mb-1">
-            {t.fromDate}
-          </label>
-          <input
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm font-mono text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
-          />
-        </div>
-
-        <div className="lg:col-span-2">
-          <label className="block text-[11px] font-medium text-[#52645A] mb-1">
-            {t.toDate}
-          </label>
-          <input
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm font-mono text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
-          />
-        </div>
-
-        <div className="lg:col-span-3">
-          <label className="block text-[11px] font-medium text-[#52645A] mb-1">
-            {t.filterProduct}
-          </label>
-          <select
-            value={productFilter}
-            onChange={(e) => setProductFilter(e.target.value)}
-            className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
-          >
-            <option value="all">{t.allProducts}</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {getDisplayProductName(p, lang)}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-2 flex justify-end">
-          <button
-            type="button"
-            disabled={!hasFilters}
-            onClick={clearFilters}
-            className="w-full min-h-[42px] px-3 rounded-xl bg-white/75 border border-white/85 shadow-xs text-xs font-semibold text-[#1A2921] hover:bg-white disabled:opacity-40 cursor-pointer whitespace-nowrap"
-          >
-            {t.clearFilters}
-          </button>
-        </div>
-      </section>
-
-      {/* Sales History Table */}
-      <section className="glass-card rounded-3xl overflow-hidden">
-        {loading || loadingProductFilter ? (
-          <div className="p-10 text-center text-sm text-[#52645A]">
-            <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#143D2B]" />
-            Loading history...
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-medium text-[#52645A] mb-1">{t.toDate}</label>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm font-mono text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+            />
           </div>
-        ) : filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-[#56655D]">
-            {t.noHistoryMatch}
+
+          <div className="lg:col-span-3">
+            <label className="block text-[11px] font-medium text-[#52645A] mb-1">{t.filterProduct}</label>
+            <select
+              value={productFilter}
+              onChange={(e) => setProductFilter(e.target.value)}
+              className="w-full min-h-[42px] rounded-xl bg-white/75 border border-white/85 px-3 text-sm text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+            >
+              <option value="all">{t.allProducts}</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {getDisplayProductName(p, lang)}
+                </option>
+              ))}
+            </select>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-[#143D2B]/10 bg-white/40 text-left text-xs font-semibold text-[#52645A]">
-                  <th className="py-3.5 px-5">{t.dateLabel}</th>
-                  <th className="py-3.5 px-4 text-right">{t.revenueLabel}</th>
-                  <th className="py-3.5 px-4 text-right hidden sm:table-cell">{t.expensesLabel}</th>
-                  <th className="py-3.5 px-4 text-right">{t.profitLabel}</th>
-                  <th className="py-3.5 px-4 text-right hidden lg:table-cell">{t.itemsSold}</th>
-                  <th className="py-3.5 px-5 text-right">{t.actions}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#143D2B]/6">
-                {filtered.map((s) => {
-                  const dayExp = expensesByDate.get(s.dateKey) || 0;
-                  const dayProfit = s.totalRevenue - dayExp;
-                  return (
-                    <tr key={s.dateKey} className="hover:bg-white/45 transition-colors">
-                      <td className="py-3.5 px-5">
-                        <button
-                          type="button"
-                          onClick={() => openInspect(s.dateKey)}
-                          className="font-mono font-semibold text-[#143D2B] hover:text-[#D96B27] tabular-nums cursor-pointer"
-                        >
-                          {formatDateDisplay(s.dateKey)}
-                        </button>
-                        {(s.updatedByName || s.notes) && (
-                          <p className="text-[11px] text-[#56655D] truncate max-w-[200px] mt-0.5">
-                            {s.updatedByName ? s.updatedByName : ''}
-                            {s.updatedByName && s.notes ? ' · ' : ''}
-                            {s.notes}
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-[#143D2B] tabular-nums">
-                        {formatBDT(s.totalRevenue)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-red-700 tabular-nums hidden sm:table-cell">
-                        {formatBDT(dayExp)}
-                      </td>
-                      <td
-                        className={`py-3.5 px-4 text-right font-mono font-bold tabular-nums ${
-                          dayProfit >= 0 ? 'text-[#D96B27]' : 'text-red-700'
-                        }`}
-                      >
-                        {formatBDT(dayProfit)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-[#56655D] hidden lg:table-cell tabular-nums">
-                        {formatCount(s.totalItems)}
-                      </td>
-                      <td className="py-3.5 px-5">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openInspect(s.dateKey)}
-                            title={t.viewBreakdown}
-                            aria-label={`View breakdown for ${formatDateDisplay(s.dateKey)}`}
-                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onEditDate(s.dateKey)}
-                            title={t.edit}
-                            aria-label={`Edit ${formatDateDisplay(s.dateKey)}`}
-                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-white text-[#1A2921] flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          {isOwner && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(s)}
-                              title={t.delete}
-                              aria-label={`Delete ${formatDateDisplay(s.dateKey)}`}
-                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+
+          <div className="lg:col-span-2 flex justify-end">
+            <button
+              type="button"
+              disabled={!hasFilters}
+              onClick={clearFilters}
+              className="w-full min-h-[42px] px-3 rounded-xl bg-white/75 border border-white/85 shadow-xs text-xs font-semibold text-[#1A2921] hover:bg-white disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              {t.clearFilters}
+            </button>
+          </div>
+        </div>
+
+        {tab === 'orders' && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <select
+              value={shiftFilter}
+              onChange={(e) => setShiftFilter(e.target.value as 'all' | SaleShift)}
+              className="min-h-[40px] rounded-xl bg-white/75 border border-white/85 px-3 text-xs font-semibold text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+            >
+              <option value="all">{lang === 'bn' ? 'সকল শিফট (সকাল + বিকাল)' : 'All Shifts'}</option>
+              <option value="morning">{t.shiftMorning}</option>
+              <option value="afternoon">{t.shiftAfternoon}</option>
+            </select>
+
+            <select
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value as 'all' | OrderChannel)}
+              className="min-h-[40px] rounded-xl bg-white/75 border border-white/85 px-3 text-xs font-semibold text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+            >
+              <option value="all">{t.allChannels}</option>
+              <option value="offline">{t.channelOffline}</option>
+              <option value="online">{t.channelOnline}</option>
+            </select>
+
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value as 'all' | PaymentMethod)}
+              className="min-h-[40px] rounded-xl bg-white/75 border border-white/85 px-3 text-xs font-semibold text-[#1A2921] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
+            >
+              <option value="all">{t.allPayments}</option>
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm.id} value={pm.id}>
+                  {lang === 'bn' ? pm.bn : pm.en}
+                </option>
+              ))}
+            </select>
           </div>
         )}
       </section>
+
+      {/* Main Content Table */}
+      {tab === 'orders' ? (
+        <section className="glass-card rounded-3xl overflow-hidden">
+          {loading ? (
+            <div className="p-10 text-center text-sm text-[#52645A]">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#143D2B]" />
+              Loading orders...
+            </div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#56655D]">{t.noHistoryMatch}</div>
+          ) : (
+            <div className="divide-y divide-[#143D2B]/8">
+              {filteredOrders.map((ord) => {
+                const ordItems = getOrderItems(ord);
+                return (
+                  <div
+                    key={ord.id}
+                    className="px-5 py-4 hover:bg-white/45 transition-colors flex flex-col md:flex-row md:items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex items-center flex-wrap gap-2">
+                        <span className="font-mono text-xs font-bold text-[#143D2B]">
+                          #{ord.orderNumber}
+                        </span>
+                        {ord.customerName && (
+                          <span className="text-sm sm:text-base font-bold text-[#143D2B]">
+                            {ord.customerName}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-0.5">
+                        {ordItems.map((it, idx) => (
+                          <p key={`${it.productId}-${idx}`} className="text-sm font-semibold text-[#1A2921]">
+                            {getDisplayProductName(it, lang)}{' '}
+                            <span className="font-mono text-xs font-normal text-[#52645A] tabular-nums">
+                              ×{formatCount(it.quantity)} ({formatBDT(it.unitPrice)}) = {formatBDT(it.subtotal)}
+                            </span>
+                          </p>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs text-[#52645A]">
+                        <span className="font-mono">{formatDateDisplay(ord.dateKey)}</span>
+                        {ord.createdAtMs > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono">{formatTimeShort(ord.createdAtMs)}</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span className="font-medium text-[#143D2B]">
+                          {ord.shift === 'afternoon' ? t.shiftShortAfternoon : t.shiftShortMorning}
+                        </span>
+                        <span>·</span>
+                        <span
+                          className={`font-semibold ${
+                            ord.channel === 'online' ? 'text-[#D96B27]' : 'text-[#143D2B]'
+                          }`}
+                        >
+                          {getOrderChannelLabel(ord.channel, lang)}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-[#1A2921]">
+                          {getPaymentMethodLabel(ord.paymentMethod, lang)}
+                        </span>
+                      </div>
+
+                      {(ord.customerDetails || ord.notes || ord.partnerName) && (
+                        <p className="text-xs text-[#6B7B72] break-words">
+                          {[
+                            ord.customerDetails,
+                            ord.notes,
+                            ord.partnerName ? `${t.recordedBy}: ${ord.partnerName}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between md:justify-end gap-3 shrink-0 pt-0.5">
+                      <span className="font-mono text-lg font-bold text-[#D96B27] tabular-nums">
+                        {formatBDT(ord.subtotal)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setLabelOrder(ord)}
+                          title={t.printLabel}
+                          aria-label={`${t.printLabel} ${ord.orderNumber}`}
+                          className="min-h-[38px] px-3 rounded-xl bg-white/80 border border-white/95 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">{t.printLabel}</span>
+                        </button>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteOrderTarget(ord)}
+                            title={t.delete}
+                            aria-label={`${t.delete} ${ord.orderNumber}`}
+                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/80 border border-white/95 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="glass-card rounded-3xl overflow-hidden">
+          {loading || loadingProductFilter ? (
+            <div className="p-10 text-center text-sm text-[#52645A]">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#143D2B]" />
+              Loading history...
+            </div>
+          ) : filteredDaily.length === 0 ? (
+            <div className="p-10 text-center text-sm text-[#56655D]">{t.noHistoryMatch}</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-[#143D2B]/10 bg-white/40 text-left text-xs font-semibold text-[#52645A]">
+                    <th className="py-3.5 px-5">{t.dateLabel}</th>
+                    <th className="py-3.5 px-4 text-right">{t.revenueLabel}</th>
+                    <th className="py-3.5 px-4 text-right hidden sm:table-cell">{t.expensesLabel}</th>
+                    <th className="py-3.5 px-4 text-right">{t.profitLabel}</th>
+                    <th className="py-3.5 px-4 text-right hidden lg:table-cell">{t.itemsSold}</th>
+                    <th className="py-3.5 px-5 text-right">{t.actions}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#143D2B]/6">
+                  {filteredDaily.map((s) => {
+                    const dayExp = expensesByDate.get(s.dateKey) || 0;
+                    const dayProfit = s.totalRevenue - dayExp;
+                    return (
+                      <tr key={s.dateKey} className="hover:bg-white/45 transition-colors">
+                        <td className="py-3.5 px-5">
+                          <button
+                            type="button"
+                            onClick={() => openInspect(s.dateKey)}
+                            className="font-mono font-semibold text-[#143D2B] hover:text-[#D96B27] tabular-nums cursor-pointer"
+                          >
+                            {formatDateDisplay(s.dateKey)}
+                          </button>
+                          {(s.updatedByName || s.notes) && (
+                            <p className="text-[11px] text-[#56655D] truncate max-w-[200px] mt-0.5">
+                              {s.updatedByName ? s.updatedByName : ''}
+                              {s.updatedByName && s.notes ? ' · ' : ''}
+                              {s.notes}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-[#143D2B] tabular-nums">
+                          {formatBDT(s.totalRevenue)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-red-700 tabular-nums hidden sm:table-cell">
+                          {formatBDT(dayExp)}
+                        </td>
+                        <td
+                          className={`py-3.5 px-4 text-right font-mono font-bold tabular-nums ${
+                            dayProfit >= 0 ? 'text-[#D96B27]' : 'text-red-700'
+                          }`}
+                        >
+                          {formatBDT(dayProfit)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-[#56655D] hidden lg:table-cell tabular-nums">
+                          {formatCount(s.totalItems)}
+                        </td>
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openInspect(s.dateKey)}
+                              title={t.viewBreakdown}
+                              aria-label={`View breakdown for ${formatDateDisplay(s.dateKey)}`}
+                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEditDate(s.dateKey)}
+                              title={t.edit}
+                              aria-label={`Edit ${formatDateDisplay(s.dateKey)}`}
+                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-white text-[#1A2921] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            {isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(s)}
+                                title={t.delete}
+                                aria-label={`Delete ${formatDateDisplay(s.dateKey)}`}
+                                className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Daily Breakdown Modal */}
       {inspectDate && (
@@ -601,6 +920,14 @@ export function HistoryView({
         </div>
       )}
 
+      {/* Thermal Label Preview & Print Modal */}
+      <OrderLabelModal
+        order={labelOrder}
+        lang={lang}
+        onClose={() => setLabelOrder(null)}
+      />
+
+      {/* Delete Daily Summary Confirm */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={t.confirmDeleteSaleTitle}
@@ -608,8 +935,24 @@ export function HistoryView({
         confirmLabel={t.delete}
         cancelLabel={t.cancel}
         busy={deleting}
-        onConfirm={handleConfirmDelete}
+        onConfirm={handleConfirmDeleteDaily}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      {/* Delete Individual Order Confirm */}
+      <ConfirmDialog
+        open={Boolean(deleteOrderTarget)}
+        title={t.confirmDeleteOrderTitle}
+        description={
+          deleteOrderTarget
+            ? `#${deleteOrderTarget.orderNumber} (${formatBDT(deleteOrderTarget.subtotal)}) — ${t.confirmDeleteOrderDesc}`
+            : ''
+        }
+        confirmLabel={t.delete}
+        cancelLabel={t.cancel}
+        busy={deleting}
+        onConfirm={handleConfirmDeleteOrder}
+        onCancel={() => setDeleteOrderTarget(null)}
       />
     </div>
   );

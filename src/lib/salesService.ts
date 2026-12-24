@@ -28,9 +28,13 @@ import {
   type DrawingInput,
   type ExpenseInput,
   type ExpenseRecord,
+  getOrderItems,
   type PartnerDrawing,
   type PartnerProfile,
   type PartnerRole,
+  type PosOrder,
+  type PosOrderInput,
+  type PosOrderItem,
   type Product,
   type ProductInput,
   type SaleEntryDraftRow,
@@ -45,8 +49,10 @@ import {
   getCachedLineItemsInRange,
   loadOfflineSnapshot,
   removeCachedDailySale,
+  removeCachedOrder,
   saveOfflineSnapshot,
   upsertCachedDailySale,
+  upsertCachedOrder,
   withOfflineGrace,
 } from './offlineCache';
 
@@ -1089,5 +1095,459 @@ export async function deleteDrawing(drawingId: string): Promise<void> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `drawings/${drawingId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Individual POS Orders CRUD (auto-synced with dailySales & shift items)
+// ---------------------------------------------------------------------------
+function computeSummaryMetrics(items: SaleLineItem[]) {
+  let morningRevenue = 0;
+  let morningItems = 0;
+  let afternoonRevenue = 0;
+  let afternoonItems = 0;
+  const qtyByProduct = new Map<string, { name: string; qty: number }>();
+
+  for (const item of items) {
+    if ((item.shift || 'morning') === 'morning') {
+      morningRevenue += item.subtotal;
+      morningItems += item.quantity;
+    } else {
+      afternoonRevenue += item.subtotal;
+      afternoonItems += item.quantity;
+    }
+    const prev = qtyByProduct.get(item.productId) || { name: item.productName, qty: 0 };
+    prev.qty += item.quantity;
+    qtyByProduct.set(item.productId, prev);
+  }
+
+  morningRevenue = Math.round(morningRevenue * 100) / 100;
+  afternoonRevenue = Math.round(afternoonRevenue * 100) / 100;
+  const totalRevenue = Math.round((morningRevenue + afternoonRevenue) * 100) / 100;
+  const totalItems = morningItems + afternoonItems;
+
+  let bestSellerName = '';
+  let bestSellerQty = 0;
+  for (const entry of qtyByProduct.values()) {
+    if (
+      entry.qty > bestSellerQty ||
+      (entry.qty === bestSellerQty && entry.name.localeCompare(bestSellerName) < 0)
+    ) {
+      bestSellerQty = entry.qty;
+      bestSellerName = entry.name;
+    }
+  }
+
+  return {
+    morningRevenue,
+    morningItems,
+    afternoonRevenue,
+    afternoonItems,
+    totalRevenue,
+    totalItems,
+    productCount: qtyByProduct.size,
+    bestSellerName,
+    bestSellerQty,
+  };
+}
+
+function generateOrderNumber(dateKey: string, existingOrdersForDate: PosOrder[]): string {
+  const parts = dateKey.split('-');
+  const day = parts[2] || '00';
+  const month = parts[1] || '00';
+  const prefix = `${day}${month}-`;
+  let maxSeq = 0;
+  for (const ord of existingOrdersForDate) {
+    if (ord.orderNumber?.startsWith(prefix)) {
+      const seqStr = ord.orderNumber.slice(prefix.length);
+      const num = parseInt(seqStr, 10);
+      if (Number.isFinite(num) && num > maxSeq) maxSeq = num;
+    }
+  }
+  const nextSeq = Math.max(maxSeq + 1, existingOrdersForDate.length + 1);
+  return `${prefix}${String(nextSeq).padStart(3, '0')}`;
+}
+
+export async function fetchOrders(maxDocs = 1000): Promise<PosOrder[]> {
+  try {
+    const q = query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(maxDocs));
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => d.data() as PosOrder);
+    if (list.length > 0) {
+      saveOfflineSnapshot({ orders: list });
+      return list;
+    }
+    return loadOfflineSnapshot().orders;
+  } catch {
+    return loadOfflineSnapshot().orders;
+  }
+}
+
+export async function createPosOrder(params: {
+  input: PosOrderInput;
+  activePartner: ActivePartnerSession;
+  existingSummary: DailySale | null;
+  existingItems: SaleLineItem[];
+  existingOrdersForDate: PosOrder[];
+}): Promise<{
+  order: PosOrder;
+  summary: DailySale;
+  items: SaleLineItem[];
+  syncedNow: boolean;
+}> {
+  const uid = requireVerifiedUid();
+  const { input, activePartner, existingSummary, existingItems, existingOrdersForDate } = params;
+
+  if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
+    throw new Error('Invalid date format.');
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('Please add at least one product to this order.');
+  }
+
+  // Merge duplicate productIds inside the same order cleanly
+  const mergedOrderItemsMap = new Map<string, PosOrderItem>();
+  for (const rawItem of input.items) {
+    if (!VALID_ID_REGEX.test(rawItem.productId) || rawItem.productId.length > SCHEMA_BOUNDS.maxProductId) {
+      throw new Error('Invalid product in order.');
+    }
+    const unitPrice = sanitizeNumber(rawItem.unitPrice, 0, SCHEMA_BOUNDS.maxPrice);
+    const quantity = sanitizeInt(rawItem.quantity, 1, SCHEMA_BOUNDS.maxQty);
+    const lineSubtotal = Math.round(unitPrice * quantity * 100) / 100;
+    const prev = mergedOrderItemsMap.get(rawItem.productId);
+    if (prev) {
+      const nextQty = sanitizeInt(prev.quantity + quantity, 1, SCHEMA_BOUNDS.maxQty);
+      const nextSubtotal = Math.round((prev.subtotal + lineSubtotal) * 100) / 100;
+      const effPrice = Math.round((nextSubtotal / nextQty) * 100) / 100;
+      mergedOrderItemsMap.set(rawItem.productId, {
+        ...prev,
+        unitPrice: effPrice,
+        quantity: nextQty,
+        subtotal: Math.round(effPrice * nextQty * 100) / 100,
+      });
+    } else {
+      mergedOrderItemsMap.set(rawItem.productId, {
+        productId: rawItem.productId,
+        productName: clampString(rawItem.productName, SCHEMA_BOUNDS.maxName),
+        productNameBn: clampString(rawItem.productNameBn || '', SCHEMA_BOUNDS.maxName),
+        unitPrice,
+        quantity,
+        subtotal: lineSubtotal,
+      });
+    }
+  }
+
+  const normalizedItems = Array.from(mergedOrderItemsMap.values());
+  const firstItem = normalizedItems[0];
+  const totalQty = normalizedItems.reduce((sum, item) => sum + item.quantity, 0);
+  const grandTotal = Math.round(normalizedItems.reduce((sum, item) => sum + item.subtotal, 0) * 100) / 100;
+
+  const orderId = makeShortId('ord');
+  const orderNumber = generateOrderNumber(input.dateKey, existingOrdersForDate);
+  const createdAtMs = Date.now();
+  const shift: SaleShift = input.shift === 'afternoon' ? 'afternoon' : 'morning';
+
+  const orderPayload = {
+    id: orderId,
+    orderNumber,
+    dateKey: input.dateKey,
+    shift,
+    // Keep primary product fields populated for backward compatibility
+    productId: firstItem.productId,
+    productName: firstItem.productName,
+    productNameBn: firstItem.productNameBn,
+    unitPrice: firstItem.unitPrice,
+    quantity: firstItem.quantity,
+    totalQty,
+    items: normalizedItems,
+    subtotal: grandTotal,
+    channel: input.channel === 'online' ? ('online' as const) : ('offline' as const),
+    paymentMethod: input.paymentMethod,
+    customerName: clampString(input.customerName || '', SCHEMA_BOUNDS.maxName),
+    customerDetails: clampString(input.customerDetails || '', 240),
+    notes: clampString(input.notes || '', 300),
+    partnerId: activePartner.partnerId,
+    partnerName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+    createdAtMs,
+    createdBy: uid,
+    updatedBy: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  // Merge every item in the customer order into dailySales shift line items
+  const nextItems: SaleLineItem[] = [...existingItems];
+  const touchedDocs: Array<{ item: SaleLineItem; legacyDocToDelete?: string }> = [];
+
+  for (const ordItem of normalizedItems) {
+    const matchIdx = nextItems.findIndex(
+      (item) => (item.shift || 'morning') === shift && item.productId === ordItem.productId,
+    );
+    if (matchIdx >= 0) {
+      const prev = nextItems[matchIdx];
+      const mergedQty = sanitizeInt(prev.quantity + ordItem.quantity, 1, SCHEMA_BOUNDS.maxQty);
+      const mergedSubtotal = Math.round((prev.subtotal + ordItem.subtotal) * 100) / 100;
+      const effectiveUnitPrice = Math.round((mergedSubtotal / mergedQty) * 100) / 100;
+      const updatedItemDoc: SaleLineItem = {
+        dateKey: input.dateKey,
+        productId: ordItem.productId,
+        productName: clampString(prev.productName || ordItem.productName, SCHEMA_BOUNDS.maxName),
+        productNameBn: clampString(prev.productNameBn || ordItem.productNameBn || '', SCHEMA_BOUNDS.maxName),
+        shift,
+        unitPrice: effectiveUnitPrice,
+        quantity: mergedQty,
+        subtotal: Math.round(effectiveUnitPrice * mergedQty * 100) / 100,
+        updatedBy: uid,
+        updatedAt: null,
+      };
+      const legacyToDelete = !prev.shift && shift === 'morning' ? ordItem.productId : undefined;
+      nextItems[matchIdx] = updatedItemDoc;
+      touchedDocs.push({ item: updatedItemDoc, legacyDocToDelete: legacyToDelete });
+    } else {
+      const createdItemDoc: SaleLineItem = {
+        dateKey: input.dateKey,
+        productId: ordItem.productId,
+        productName: ordItem.productName,
+        productNameBn: ordItem.productNameBn,
+        shift,
+        unitPrice: ordItem.unitPrice,
+        quantity: ordItem.quantity,
+        subtotal: ordItem.subtotal,
+        updatedBy: uid,
+        updatedAt: null,
+      };
+      nextItems.push(createdItemDoc);
+      touchedDocs.push({ item: createdItemDoc });
+    }
+  }
+
+  const metrics = computeSummaryMetrics(nextItems);
+  const nextEntriesCount = Math.min(10000, (existingSummary?.entriesCount || 0) + 1);
+  const cleanNotes = clampString(existingSummary?.notes || '', SCHEMA_BOUNDS.maxNotes);
+  const summaryRef = doc(db, 'dailySales', input.dateKey);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'orders', orderId), orderPayload);
+
+    if (existingSummary) {
+      batch.update(summaryRef, {
+        totalRevenue: metrics.totalRevenue,
+        totalItems: metrics.totalItems,
+        productCount: metrics.productCount,
+        morningRevenue: metrics.morningRevenue,
+        morningItems: metrics.morningItems,
+        afternoonRevenue: metrics.afternoonRevenue,
+        afternoonItems: metrics.afternoonItems,
+        bestSellerName: clampString(metrics.bestSellerName, SCHEMA_BOUNDS.maxName),
+        bestSellerQty: metrics.bestSellerQty,
+        notes: cleanNotes,
+        entriesCount: nextEntriesCount,
+        updatedByPartnerId: activePartner.partnerId,
+        updatedByName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(summaryRef, {
+        dateKey: input.dateKey,
+        totalRevenue: metrics.totalRevenue,
+        totalItems: metrics.totalItems,
+        productCount: metrics.productCount,
+        morningRevenue: metrics.morningRevenue,
+        morningItems: metrics.morningItems,
+        afternoonRevenue: metrics.afternoonRevenue,
+        afternoonItems: metrics.afternoonItems,
+        bestSellerName: clampString(metrics.bestSellerName, SCHEMA_BOUNDS.maxName),
+        bestSellerQty: metrics.bestSellerQty,
+        notes: cleanNotes,
+        entriesCount: 1,
+        updatedByPartnerId: activePartner.partnerId,
+        updatedByName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+        createdBy: uid,
+        updatedBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const touched of touchedDocs) {
+      const itemDocId = makeShiftItemDocId(shift, touched.item.productId);
+      const itemRef = doc(db, 'dailySales', input.dateKey, 'items', itemDocId);
+      batch.set(itemRef, {
+        dateKey: touched.item.dateKey,
+        productId: touched.item.productId,
+        productName: touched.item.productName,
+        productNameBn: touched.item.productNameBn || '',
+        shift,
+        unitPrice: touched.item.unitPrice,
+        quantity: touched.item.quantity,
+        subtotal: touched.item.subtotal,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+      if (touched.legacyDocToDelete) {
+        batch.delete(doc(db, 'dailySales', input.dateKey, 'items', touched.legacyDocToDelete));
+      }
+    }
+
+    const { syncedNow } = await withOfflineGrace(batch.commit());
+
+    const order: PosOrder = { ...orderPayload, createdAt: null, updatedAt: null };
+    const summary: DailySale = {
+      dateKey: input.dateKey,
+      totalRevenue: metrics.totalRevenue,
+      totalItems: metrics.totalItems,
+      productCount: metrics.productCount,
+      morningRevenue: metrics.morningRevenue,
+      morningItems: metrics.morningItems,
+      afternoonRevenue: metrics.afternoonRevenue,
+      afternoonItems: metrics.afternoonItems,
+      bestSellerName: metrics.bestSellerName,
+      bestSellerQty: metrics.bestSellerQty,
+      notes: cleanNotes,
+      entriesCount: nextEntriesCount,
+      updatedByPartnerId: activePartner.partnerId,
+      updatedByName: activePartner.displayName,
+      createdBy: existingSummary?.createdBy || uid,
+      updatedBy: uid,
+      createdAt: existingSummary?.createdAt || null,
+      updatedAt: null,
+    };
+
+    upsertCachedOrder(order);
+    upsertCachedDailySale(summary, nextItems);
+
+    return { order, summary, items: nextItems, syncedNow };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
+  }
+}
+
+export async function deletePosOrder(params: {
+  order: PosOrder;
+  existingSummary: DailySale | null;
+  existingItems: SaleLineItem[];
+}): Promise<{
+  summary: DailySale | null;
+  items: SaleLineItem[];
+  syncedNow: boolean;
+}> {
+  const uid = requireVerifiedUid();
+  const { order, existingSummary, existingItems } = params;
+  const shift: SaleShift = order.shift === 'afternoon' ? 'afternoon' : 'morning';
+  const orderItems = getOrderItems(order);
+
+  const nextItems: SaleLineItem[] = [...existingItems];
+  const ops: Array<{
+    productId: string;
+    action: 'delete' | 'update';
+    doc?: SaleLineItem;
+    legacyDocToDelete?: string;
+  }> = [];
+
+  for (const ordItem of orderItems) {
+    const matchIdx = nextItems.findIndex(
+      (item) => (item.shift || 'morning') === shift && item.productId === ordItem.productId,
+    );
+    if (matchIdx < 0) continue;
+    const prev = nextItems[matchIdx];
+    const legacyToDelete = !prev.shift && shift === 'morning' ? ordItem.productId : undefined;
+    const nextQty = prev.quantity - ordItem.quantity;
+    if (nextQty <= 0) {
+      nextItems.splice(matchIdx, 1);
+      ops.push({ productId: ordItem.productId, action: 'delete', legacyDocToDelete: legacyToDelete });
+    } else {
+      const nextSubtotal = Math.max(0, Math.round((prev.subtotal - ordItem.subtotal) * 100) / 100);
+      const effectivePrice = Math.round((nextSubtotal / nextQty) * 100) / 100;
+      const updatedItemDoc: SaleLineItem = {
+        ...prev,
+        shift,
+        unitPrice: effectivePrice,
+        quantity: nextQty,
+        subtotal: Math.round(effectivePrice * nextQty * 100) / 100,
+        updatedBy: uid,
+        updatedAt: null,
+      };
+      nextItems[matchIdx] = updatedItemDoc;
+      ops.push({ productId: ordItem.productId, action: 'update', doc: updatedItemDoc, legacyDocToDelete: legacyToDelete });
+    }
+  }
+
+  const summaryRef = doc(db, 'dailySales', order.dateKey);
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'orders', order.id));
+
+    let nextSummary: DailySale | null = null;
+
+    if (existingSummary) {
+      for (const op of ops) {
+        const itemDocId = makeShiftItemDocId(shift, op.productId);
+        const itemRef = doc(db, 'dailySales', order.dateKey, 'items', itemDocId);
+        if (op.action === 'delete') {
+          batch.delete(itemRef);
+        } else if (op.doc) {
+          batch.set(itemRef, {
+            dateKey: op.doc.dateKey,
+            productId: op.doc.productId,
+            productName: op.doc.productName,
+            productNameBn: op.doc.productNameBn || '',
+            shift,
+            unitPrice: op.doc.unitPrice,
+            quantity: op.doc.quantity,
+            subtotal: op.doc.subtotal,
+            updatedBy: uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (op.legacyDocToDelete) {
+          batch.delete(doc(db, 'dailySales', order.dateKey, 'items', op.legacyDocToDelete));
+        }
+      }
+
+      if (nextItems.length === 0) {
+        batch.delete(summaryRef);
+        nextSummary = null;
+      } else {
+        const metrics = computeSummaryMetrics(nextItems);
+        const nextEntriesCount = Math.min(10000, Math.max(1, existingSummary.entriesCount));
+        batch.update(summaryRef, {
+          totalRevenue: metrics.totalRevenue,
+          totalItems: metrics.totalItems,
+          productCount: metrics.productCount,
+          morningRevenue: metrics.morningRevenue,
+          morningItems: metrics.morningItems,
+          afternoonRevenue: metrics.afternoonRevenue,
+          afternoonItems: metrics.afternoonItems,
+          bestSellerName: clampString(metrics.bestSellerName, SCHEMA_BOUNDS.maxName),
+          bestSellerQty: metrics.bestSellerQty,
+          notes: clampString(existingSummary.notes || '', SCHEMA_BOUNDS.maxNotes),
+          entriesCount: nextEntriesCount,
+          updatedByPartnerId: existingSummary.updatedByPartnerId || '',
+          updatedByName: existingSummary.updatedByName || '',
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+        nextSummary = {
+          ...existingSummary,
+          ...metrics,
+          entriesCount: nextEntriesCount,
+          updatedBy: uid,
+        };
+      }
+    }
+
+    const { syncedNow } = await withOfflineGrace(batch.commit());
+    removeCachedOrder(order.id);
+    if (nextSummary) {
+      upsertCachedDailySale(nextSummary, nextItems);
+    } else if (existingSummary) {
+      removeCachedDailySale(order.dateKey);
+    }
+    return { summary: nextSummary, items: nextItems, syncedNow };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `orders/${order.id}`);
   }
 }

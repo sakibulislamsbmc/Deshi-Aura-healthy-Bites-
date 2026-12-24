@@ -3,6 +3,7 @@ import type {
   ExpenseRecord,
   PartnerDrawing,
   PartnerProfile,
+  PosOrder,
   Product,
   SaleLineItem,
 } from '@/src/types';
@@ -15,6 +16,7 @@ export interface OfflineSnapshot {
   partners: PartnerProfile[];
   products: Product[];
   sales: DailySale[];
+  orders: PosOrder[];
   expenses: ExpenseRecord[];
   drawings: PartnerDrawing[];
   lineItemsByDate: Record<string, SaleLineItem[]>;
@@ -25,6 +27,7 @@ const EMPTY_SNAPSHOT: OfflineSnapshot = {
   partners: [],
   products: [],
   sales: [],
+  orders: [],
   expenses: [],
   drawings: [],
   lineItemsByDate: {},
@@ -40,6 +43,7 @@ export function loadOfflineSnapshot(): OfflineSnapshot {
       partners: Array.isArray(parsed.partners) ? parsed.partners : [],
       products: Array.isArray(parsed.products) ? parsed.products : [],
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       drawings: Array.isArray(parsed.drawings) ? parsed.drawings : [],
       lineItemsByDate:
@@ -96,6 +100,21 @@ export function removeCachedDailySale(dateKey: string): void {
   } catch {
     // Ignore
   }
+}
+
+export function upsertCachedOrder(order: PosOrder): void {
+  const current = loadOfflineSnapshot();
+  const nextOrders = [order, ...current.orders.filter((o) => o.id !== order.id)].sort(
+    (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
+  );
+  saveOfflineSnapshot({ orders: nextOrders });
+}
+
+export function removeCachedOrder(orderId: string): void {
+  const current = loadOfflineSnapshot();
+  saveOfflineSnapshot({
+    orders: current.orders.filter((o) => o.id !== orderId),
+  });
 }
 
 export function getCachedLineItemsInRange(start: string, end: string): SaleLineItem[] {
