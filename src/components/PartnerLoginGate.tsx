@@ -4,7 +4,6 @@ import {
   EyeOff,
   Grid3x3,
   KeyRound,
-  Leaf,
   Loader2,
   Lock,
   LogOut,
@@ -20,6 +19,7 @@ import { useTranslations } from '@/src/lib/i18n';
 import { PatternLock } from './PatternLock';
 import { PWAInstallButton } from './PWAInstallButton';
 import { GlassIcon } from './GlassIcon';
+import { BrandLogo } from './BrandLogo';
 
 interface PartnerLoginGateProps {
   lang: Language;
@@ -165,7 +165,7 @@ export function PartnerLoginGate({
       {/* Glass Top Bar */}
       <header className="w-full px-5 sm:px-8 h-16 flex items-center justify-between border-b glass-bar">
         <div className="flex items-center gap-3">
-          <GlassIcon icon={Leaf} tone="forest" size="md" />
+          <BrandLogo size="md" />
           <div>
             <p className="font-display text-base font-bold text-[#143D2B] leading-none">
               {t.brand}

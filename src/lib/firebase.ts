@@ -91,8 +91,28 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+export function isUnauthorizedDomainError(error: unknown): boolean {
+  if (!error) return false;
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain');
+}
+
 export function extractFriendlyErrorMessage(error: unknown, fallback: string): string {
   if (!(error instanceof Error)) return fallback;
+  const code = (error as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain' || error.message.includes('auth/unauthorized-domain')) {
+    return 'auth/unauthorized-domain';
+  }
+  if (code === 'auth/popup-blocked' || error.message.includes('auth/popup-blocked')) {
+    return 'Browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/network-request-failed' || error.message.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google Sign-In. Please check your internet connection and retry.';
+  }
   try {
     const parsed = JSON.parse(error.message) as Partial<FirestoreErrorInfo>;
     if (parsed?.error) {

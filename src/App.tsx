@@ -10,7 +10,6 @@ import {
   ClipboardPlus,
   History,
   LayoutDashboard,
-  Leaf,
   Loader2,
   Lock,
   LogOut,
@@ -57,6 +56,7 @@ import { Toast, type ToastMessage } from '@/src/components/Toast';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { OfflineIndicator } from '@/src/components/OfflineIndicator';
 import { GlassIcon, type GlassIconTone } from '@/src/components/GlassIcon';
+import { BrandLogo } from '@/src/components/BrandLogo';
 import { DashboardView } from '@/src/components/DashboardView';
 import { DailyEntryView } from '@/src/components/DailyEntryView';
 import { ExpensesView } from '@/src/components/ExpensesView';
@@ -447,7 +447,7 @@ function AppShell() {
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 glass-sidebar lg:fixed lg:inset-y-0 lg:left-0 z-30 no-print">
         <div className="px-6 py-5 border-b border-[#143D2B]/8 flex items-center gap-3">
-          <GlassIcon icon={Leaf} tone="forest" size="md" />
+          <BrandLogo size="md" />
           <span className="font-display text-lg font-bold tracking-tight text-[#143D2B] whitespace-nowrap">
             {t.brand}
           </span>
@@ -519,7 +519,7 @@ function AppShell() {
       {/* Mobile Compact Sticky Header */}
       <header className="lg:hidden sticky top-0 z-30 h-[56px] glass-bar border-b px-4 flex items-center justify-between gap-2 no-print">
         <div className="flex items-center gap-2.5 min-w-0">
-          <GlassIcon icon={Leaf} tone="forest" size="xs" />
+          <BrandLogo size="xs" />
           <div className="min-w-0">
             <p className="font-display text-sm font-bold text-[#143D2B] truncate leading-tight">
               {t.brand}

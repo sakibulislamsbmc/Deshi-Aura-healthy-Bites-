@@ -13,7 +13,8 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
+          'logo.png',
+          'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -24,8 +25,8 @@ export default defineConfig(() => {
           name: 'Deshi Aura – Healthy Bites',
           short_name: 'Deshi Aura',
           description: 'Daily sales, product pricing, revenue analytics, and PDF/Excel/CSV reporting for Deshi Aura – Healthy Bites.',
-          theme_color: '#143D2B',
-          background_color: '#F9F7F2',
+          theme_color: '#14412C',
+          background_color: '#14412C',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',
