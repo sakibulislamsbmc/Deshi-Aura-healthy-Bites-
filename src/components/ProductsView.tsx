@@ -8,6 +8,7 @@ import {
   X,
   Loader2,
   UtensilsCrossed,
+  Info,
 } from 'lucide-react';
 import {
   INITIAL_HEALTHY_BITES_MENU,
@@ -28,9 +29,11 @@ import {
 import { extractFriendlyErrorMessage } from '@/src/lib/firebase';
 import { getDisplayProductName, useTranslations } from '@/src/lib/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
+import { GlassIcon } from './GlassIcon';
 
 interface ProductsViewProps {
   lang: Language;
+  isOwner: boolean;
   products: Product[];
   loading: boolean;
   onRefresh: () => Promise<void>;
@@ -48,6 +51,7 @@ const EMPTY_FORM: ProductInput = {
 
 export function ProductsView({
   lang,
+  isOwner,
   products,
   loading,
   onRefresh,
@@ -186,31 +190,42 @@ export function ProductsView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {hasMissingDefaults && (
+        {isOwner && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            {hasMissingDefaults && (
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={handleSeedDefaults}
+                className="min-h-[44px] px-4 py-2 rounded-2xl glass-card text-[#143D2B] text-sm font-semibold hover:scale-[1.01] transition-all inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <UtensilsCrossed className="w-4 h-4" />}
+                <span>{t.loadDefaultMenu}</span>
+              </button>
+            )}
             <button
               type="button"
-              disabled={seeding}
-              onClick={handleSeedDefaults}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-[#143D2B]/25 bg-white text-[#143D2B] text-sm font-semibold hover:bg-[#EBF2EE] transition-colors inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              onClick={openAddModal}
+              className="min-h-[44px] px-5 py-2 rounded-2xl btn-3d-forest text-white text-sm font-semibold transition-all inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
-              {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <UtensilsCrossed className="w-4 h-4" />}
-              <span>{t.loadDefaultMenu}</span>
+              <Plus className="w-4 h-4" />
+              <span>{t.addProduct}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="min-h-[44px] px-5 py-2 rounded-xl bg-[#143D2B] text-white text-sm font-semibold hover:bg-[#1D523B] transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t.addProduct}</span>
-          </button>
-        </div>
+          </div>
+        )}
       </section>
 
+      {!isOwner && (
+        <section className="glass-card rounded-2xl px-4 py-3.5 flex items-center gap-3">
+          <GlassIcon icon={Info} tone="sky" size="sm" />
+          <p className="text-xs sm:text-sm font-medium text-[#143D2B]">
+            {t.ownerOnlyProductNotice}
+          </p>
+        </section>
+      )}
+
       {/* Editorial Menu Strip */}
-      <section className="bg-white rounded-2xl border border-[#E6E0D4] overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch">
+      <section className="glass-card rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch">
         <div className="md:col-span-4 h-36 md:h-auto relative overflow-hidden bg-[#EBF2EE]">
           <img
             src="/src/assets/images/healthy_menu_banner_1798021400708.jpg"
@@ -219,39 +234,42 @@ export function ProductsView({
             className="w-full h-full object-cover"
           />
         </div>
-        <div className="md:col-span-8 p-5 flex flex-col justify-center gap-2">
-          <p className="font-display text-base font-semibold text-[#143D2B]">
-            {products.filter((p) => p.isActive).length} {t.statusActive} · {products.length} Total
-          </p>
-          <p className="text-sm text-[#56655D] leading-relaxed">
-            {t.inactiveHiddenNote}
-          </p>
+        <div className="md:col-span-8 p-5 flex items-center gap-4">
+          <GlassIcon icon={UtensilsCrossed} tone="emerald" size="lg" className="hidden sm:inline-flex" />
+          <div className="space-y-1.5">
+            <p className="font-display text-base font-semibold text-[#143D2B]">
+              {products.filter((p) => p.isActive).length} {t.statusActive} · {products.length} Total
+            </p>
+            <p className="text-sm text-[#52645A] leading-relaxed">
+              {t.inactiveHiddenNote}
+            </p>
+          </div>
         </div>
       </section>
 
       {/* Search & Category Filter */}
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-[#56655D] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 text-[#52645A] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.searchProducts}
-            className="w-full min-h-[42px] pl-10 pr-4 rounded-xl border border-[#E6E0D4] bg-white text-sm text-[#1E2B24] placeholder:text-[#8E9B94] focus:outline-none focus:border-[#143D2B] focus:ring-2 focus:ring-[#143D2B]/10"
+            className="w-full min-h-[42px] pl-10 pr-4 rounded-2xl glass-card text-sm text-[#1A2921] placeholder:text-[#7E8D84] focus:outline-none focus:ring-2 focus:ring-[#143D2B]/15"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#F1EDE4] rounded-xl overflow-x-auto max-w-full">
+        <div className="flex items-center gap-1 p-1 glass-seg rounded-2xl overflow-x-auto max-w-full">
           {categories.map((cat) => (
             <button
               key={cat}
               type="button"
               onClick={() => setCategoryFilter(cat)}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] px-3.5 py-1 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 categoryFilter === cat
-                  ? 'bg-white text-[#143D2B] shadow-xs'
-                  : 'text-[#56655D] hover:text-[#143D2B]'
+                  ? 'glass-seg-active text-[#143D2B]'
+                  : 'text-[#52645A] hover:text-[#143D2B]'
               }`}
             >
               {cat === 'All' ? t.allCategories : cat}
@@ -261,36 +279,36 @@ export function ProductsView({
       </section>
 
       {/* Product List Table */}
-      <section className="bg-white rounded-2xl border border-[#E6E0D4] overflow-hidden">
+      <section className="glass-card rounded-3xl overflow-hidden">
         {loading ? (
-          <div className="p-10 text-center text-sm text-[#56655D]">
+          <div className="p-10 text-center text-sm text-[#52645A]">
             <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#143D2B]" />
             Loading menu...
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-[#56655D]">
+          <div className="p-10 text-center text-sm text-[#52645A]">
             No products found.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-[#E6E0D4] bg-[#F9F7F2]/60 text-left text-xs font-semibold text-[#56655D]">
+                <tr className="border-b border-[#143D2B]/10 bg-white/40 text-left text-xs font-semibold text-[#52645A]">
                   <th className="py-3.5 px-5">{t.product}</th>
                   <th className="py-3.5 px-4 hidden sm:table-cell">{t.category}</th>
                   <th className="py-3.5 px-4 text-right">{t.unitPrice}</th>
                   <th className="py-3.5 px-4 hidden md:table-cell">Status</th>
-                  <th className="py-3.5 px-5 text-right">{t.actions}</th>
+                  {isOwner && <th className="py-3.5 px-5 text-right">{t.actions}</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EFEAE0]">
+              <tbody className="divide-y divide-[#143D2B]/6">
                 {filtered.map((product) => {
                   const displayName = getDisplayProductName(product, lang);
                   const secondary = lang === 'bn' ? product.name : product.nameBn;
                   return (
                     <tr
                       key={product.id}
-                      className={`transition-colors hover:bg-[#F9F7F2]/60 ${
+                      className={`transition-colors hover:bg-white/45 ${
                         !product.isActive ? 'opacity-65' : ''
                       }`}
                     >
@@ -315,38 +333,40 @@ export function ProductsView({
                           {product.isActive ? t.statusActive : t.statusInactive}
                         </span>
                       </td>
-                      <td className="py-3.5 px-5">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            disabled={togglingId === product.id}
-                            onClick={() => handleToggleActive(product)}
-                            title={product.isActive ? t.deactivate : t.activate}
-                            aria-label={product.isActive ? `Deactivate ${product.name}` : `Activate ${product.name}`}
-                            className="min-w-[38px] min-h-[38px] rounded-lg border border-[#E6E0D4] bg-white hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            <Power className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(product)}
-                            title={t.edit}
-                            aria-label={`Edit ${product.name}`}
-                            className="min-w-[38px] min-h-[38px] rounded-lg border border-[#E6E0D4] bg-white hover:bg-[#F9F7F2] text-[#1E2B24] flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(product)}
-                            title={t.delete}
-                            aria-label={`Delete ${product.name}`}
-                            className="min-w-[38px] min-h-[38px] rounded-lg border border-[#E6E0D4] bg-white hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
+                      {isOwner && (
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={togglingId === product.id}
+                              onClick={() => handleToggleActive(product)}
+                              title={product.isActive ? t.deactivate : t.activate}
+                              aria-label={product.isActive ? `Deactivate ${product.name}` : `Activate ${product.name}`}
+                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <Power className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(product)}
+                              title={t.edit}
+                              aria-label={`Edit ${product.name}`}
+                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-white text-[#1A2921] flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(product)}
+                              title={t.delete}
+                              aria-label={`Delete ${product.name}`}
+                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -359,13 +379,13 @@ export function ProductsView({
       {/* Add / Edit Product Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0E2419]/35 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
         >
           <form
             onSubmit={handleSubmit}
-            className="w-full max-w-lg bg-white rounded-2xl border border-[#E6E0D4] p-6 space-y-4"
+            className="w-full max-w-lg glass-card rounded-3xl p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xl font-semibold text-[#143D2B]">
@@ -375,7 +395,7 @@ export function ProductsView({
                 type="button"
                 onClick={() => setModalOpen(false)}
                 aria-label="Close modal"
-                className="p-1.5 rounded-lg text-[#56655D] hover:bg-[#F9F7F2] cursor-pointer"
+                className="p-2 rounded-xl bg-white/60 text-[#52645A] hover:bg-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -477,18 +497,18 @@ export function ProductsView({
               </label>
             </div>
 
-            <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-[#EFEAE0]">
+            <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-[#143D2B]/10">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E6E0D4] text-sm font-medium text-[#1E2B24] hover:bg-[#F9F7F2] cursor-pointer"
+                className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/70 border border-white/85 text-sm font-medium text-[#1A2921] hover:bg-white cursor-pointer"
               >
                 {t.cancel}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#143D2B] text-white text-sm font-semibold hover:bg-[#1D523B] transition-colors inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                className="min-h-[42px] px-5 py-2 rounded-2xl btn-3d-forest text-white text-sm font-semibold transition-all inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
               >
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>{t.saveProduct}</span>

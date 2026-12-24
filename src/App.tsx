@@ -6,19 +6,28 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  LayoutDashboard,
-  ClipboardPlus,
-  UtensilsCrossed,
   BarChart3,
+  ClipboardPlus,
   History,
-  LogOut,
+  LayoutDashboard,
   Leaf,
   Loader2,
+  Lock,
+  LogOut,
+  MoreHorizontal,
+  Receipt,
+  Users,
+  UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import type {
+  ActivePartnerSession,
   AppView,
   DailySale,
+  ExpenseRecord,
   Language,
+  PartnerDrawing,
+  PartnerProfile,
   Product,
   SaleLineItem,
 } from '@/src/types';
@@ -30,23 +39,31 @@ import {
 } from '@/src/lib/firebase';
 import {
   checkIsAuthorizedAdmin,
-  ensureInitialMenuSeeded,
+  ensureInitialWorkspaceSeeded,
   fetchDailySales,
+  fetchDrawings,
+  fetchExpenses,
   fetchLineItemsInRange,
+  fetchPartners,
   fetchProducts,
 } from '@/src/lib/salesService';
+import { getOfflineAuthHint, loadOfflineSnapshot, setOfflineAuthHint } from '@/src/lib/offlineCache';
 import { getDhakaToday, getMonthRange } from '@/src/lib/dates';
 import { useTranslations } from '@/src/lib/i18n';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
 import { AuthGate } from '@/src/components/AuthGate';
+import { PartnerLoginGate } from '@/src/components/PartnerLoginGate';
 import { Toast, type ToastMessage } from '@/src/components/Toast';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
 import { OfflineIndicator } from '@/src/components/OfflineIndicator';
+import { GlassIcon, type GlassIconTone } from '@/src/components/GlassIcon';
 import { DashboardView } from '@/src/components/DashboardView';
 import { DailyEntryView } from '@/src/components/DailyEntryView';
+import { ExpensesView } from '@/src/components/ExpensesView';
 import { ProductsView } from '@/src/components/ProductsView';
 import { ReportsView } from '@/src/components/ReportsView';
 import { HistoryView } from '@/src/components/HistoryView';
+import { PartnersView } from '@/src/components/PartnersView';
 
 const LANG_STORAGE_KEY = 'deshi_aura_lang';
 
@@ -68,11 +85,18 @@ function AppShell() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  // Active partner session kept strictly in React memory (never localStorage)
+  const [activePartner, setActivePartner] = useState<ActivePartnerSession | null>(null);
+
   const [view, setView] = useState<AppView>('dashboard');
+  const [moreOpen, setMoreOpen] = useState(false);
   const [entryDate, setEntryDate] = useState<string>(getDhakaToday());
 
+  const [partners, setPartners] = useState<PartnerProfile[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [drawings, setDrawings] = useState<PartnerDrawing[]>([]);
   const [currentMonthItems, setCurrentMonthItems] = useState<SaleLineItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
@@ -101,21 +125,58 @@ function AppShell() {
     });
   }, []);
 
+  const [offlineBypassEmail, setOfflineBypassEmail] = useState<string | null>(null);
+
   // Validate Firestore connectivity once on boot
   useEffect(() => {
-    testConnection();
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      testConnection();
+    }
   }, []);
 
-  // Subscribe to Firebase Auth state changes
+  // Subscribe to Firebase Auth state changes (with offline cold-boot fallback)
   useEffect(() => {
+    const offlineHint = getOfflineAuthHint();
+    if (typeof navigator !== 'undefined' && !navigator.onLine && offlineHint) {
+      const snap = loadOfflineSnapshot();
+      setOfflineBypassEmail(offlineHint.email);
+      setIsAdmin(true);
+      if (snap.partners.length > 0) setPartners(snap.partners);
+      if (snap.products.length > 0) setProducts(snap.products);
+      if (snap.sales.length > 0) setSales(snap.sales);
+      if (snap.expenses.length > 0) setExpenses(snap.expenses);
+      if (snap.drawings.length > 0) setDrawings(snap.drawings);
+      setAuthReady(true);
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthError(null);
       if (!nextUser) {
+        const hintNow = getOfflineAuthHint();
+        if (typeof navigator !== 'undefined' && !navigator.onLine && hintNow) {
+          setOfflineBypassEmail(hintNow.email);
+          setIsAdmin(true);
+          setAuthReady(true);
+          return;
+        }
+        setOfflineBypassEmail(null);
         setIsAdmin(false);
+        setActivePartner(null);
+        setPartners([]);
         setProducts([]);
         setSales([]);
+        setExpenses([]);
+        setDrawings([]);
         setCurrentMonthItems([]);
+        setAuthReady(true);
+        return;
+      }
+
+      setOfflineBypassEmail(null);
+      if (typeof navigator !== 'undefined' && !navigator.onLine && getOfflineAuthHint()) {
+        setIsAdmin(true);
+        setCheckingAdmin(false);
         setAuthReady(true);
         return;
       }
@@ -128,9 +189,19 @@ function AppShell() {
           nextUser.emailVerified,
         );
         setIsAdmin(authorized);
+        if (authorized && nextUser.email) {
+          setOfflineAuthHint(nextUser.email);
+        } else {
+          setOfflineAuthHint(null);
+        }
       } catch (err) {
-        setIsAdmin(false);
-        setAuthError(extractFriendlyErrorMessage(err, t.errorGeneric));
+        const hintErr = getOfflineAuthHint();
+        if (typeof navigator !== 'undefined' && !navigator.onLine && hintErr) {
+          setIsAdmin(true);
+        } else {
+          setIsAdmin(false);
+          setAuthError(extractFriendlyErrorMessage(err, t.errorGeneric));
+        }
       } finally {
         setCheckingAdmin(false);
         setAuthReady(true);
@@ -143,19 +214,32 @@ function AppShell() {
   const loadWorkspaceData = useCallback(async () => {
     setLoadingData(true);
     try {
-      await ensureInitialMenuSeeded();
+      await ensureInitialWorkspaceSeeded();
       const today = getDhakaToday();
       const [y, m] = today.split('-').map(Number);
       const curMonth = getMonthRange(y, m);
 
-      const [loadedProducts, loadedSales, loadedMonthItems] = await Promise.all([
+      const [
+        loadedPartners,
+        loadedProducts,
+        loadedSales,
+        loadedExpenses,
+        loadedDrawings,
+        loadedMonthItems,
+      ] = await Promise.all([
+        fetchPartners(),
         fetchProducts(),
         fetchDailySales(400),
+        fetchExpenses(1000),
+        fetchDrawings(500),
         fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
       ]);
 
+      setPartners(loadedPartners);
       setProducts(loadedProducts);
       setSales(loadedSales);
+      setExpenses(loadedExpenses);
+      setDrawings(loadedDrawings);
       setCurrentMonthItems(loadedMonthItems);
     } catch (err) {
       notify('error', extractFriendlyErrorMessage(err, t.errorLoad));
@@ -164,29 +248,47 @@ function AppShell() {
     }
   }, [notify, t.errorLoad]);
 
+  const refreshPartners = useCallback(async () => {
+    const loaded = await fetchPartners();
+    setPartners(loaded);
+  }, []);
+
   const refreshProducts = useCallback(async () => {
     const loaded = await fetchProducts();
     setProducts(loaded);
   }, []);
 
-  const refreshMonthItemsAndSales = useCallback(async () => {
+  const refreshExpensesAndDrawings = useCallback(async () => {
+    const [loadedExpenses, loadedDrawings] = await Promise.all([
+      fetchExpenses(1000),
+      fetchDrawings(500),
+    ]);
+    setExpenses(loadedExpenses);
+    setDrawings(loadedDrawings);
+  }, []);
+
+  const refreshAllMetrics = useCallback(async () => {
     const today = getDhakaToday();
     const [y, m] = today.split('-').map(Number);
     const curMonth = getMonthRange(y, m);
-    const [loadedSales, loadedMonthItems] = await Promise.all([
+    const [loadedSales, loadedExpenses, loadedDrawings, loadedMonthItems] = await Promise.all([
       fetchDailySales(400),
+      fetchExpenses(1000),
+      fetchDrawings(500),
       fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
     ]);
     setSales(loadedSales);
+    setExpenses(loadedExpenses);
+    setDrawings(loadedDrawings);
     setCurrentMonthItems(loadedMonthItems);
   }, []);
 
-  // Load Firestore data only after auth is ready & admin verified
+  // Load Firestore / cached data once auth is ready & admin verified
   useEffect(() => {
-    if (authReady && user && isAdmin) {
+    if (authReady && (user || offlineBypassEmail) && isAdmin) {
       loadWorkspaceData();
     }
-  }, [authReady, user, isAdmin, loadWorkspaceData]);
+  }, [authReady, user, offlineBypassEmail, isAdmin, loadWorkspaceData]);
 
   async function handleSignIn() {
     setAuthBusy(true);
@@ -205,6 +307,10 @@ function AppShell() {
 
   async function handleSignOut() {
     try {
+      setOfflineAuthHint(null);
+      setOfflineBypassEmail(null);
+      setActivePartner(null);
+      setMoreOpen(false);
       await signOut(auth);
       setView('dashboard');
     } catch (err) {
@@ -212,9 +318,25 @@ function AppShell() {
     }
   }
 
+  function handleLockApp() {
+    setActivePartner(null);
+    setMoreOpen(false);
+    setView('dashboard');
+  }
+
+  function handleNavigate(nextView: AppView) {
+    setView(nextView);
+    setMoreOpen(false);
+    if (nextView === 'dashboard' || nextView === 'history' || nextView === 'reports') {
+      refreshAllMetrics().catch(() => {});
+    }
+    window.scrollTo({ top: 0 });
+  }
+
   function handleGoToEntry(dateKey?: string) {
     if (dateKey) setEntryDate(dateKey);
     setView('entry');
+    setMoreOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -240,14 +362,16 @@ function AppShell() {
 
   if (!authReady || checkingAdmin) {
     return (
-      <div className="min-h-screen bg-[#F9F7F2] flex flex-col items-center justify-center gap-3 text-[#143D2B]">
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-[#143D2B]">
         <Loader2 className="w-7 h-7 animate-spin" />
-        <p className="text-sm font-medium text-[#56655D]">{t.loadingWorkspace}</p>
+        <p className="text-sm font-medium text-[#52645A]">{t.loadingWorkspace}</p>
       </div>
     );
   }
 
-  if (!user) {
+  const connectedEmail = user?.email ?? offlineBypassEmail;
+
+  if (!user && !offlineBypassEmail) {
     return (
       <AuthGate
         mode="signin"
@@ -267,105 +391,143 @@ function AppShell() {
         mode="unauthorized"
         lang={lang}
         onToggleLang={toggleLanguage}
-        userEmail={user.email}
+        userEmail={connectedEmail}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
       />
     );
   }
 
-  const navItems: Array<{
+  if (!activePartner) {
+    return (
+      <PartnerLoginGate
+        lang={lang}
+        partners={partners}
+        loading={loadingData && partners.length === 0}
+        connectedEmail={connectedEmail}
+        onToggleLang={toggleLanguage}
+        onUnlock={(session) => setActivePartner(session)}
+        onDisconnectGoogle={handleSignOut}
+      />
+    );
+  }
+
+  const isOwner = activePartner.role === 'owner';
+
+  const sidebarItems: Array<{
     id: AppView;
     label: string;
+    icon: typeof LayoutDashboard;
+    tone: GlassIconTone;
+  }> = [
+    { id: 'dashboard', label: t.navDashboard, icon: LayoutDashboard, tone: 'forest' },
+    { id: 'entry', label: t.navEntry, icon: ClipboardPlus, tone: 'orange' },
+    { id: 'expenses', label: t.navExpenses, icon: Receipt, tone: 'crimson' },
+    { id: 'products', label: t.navProducts, icon: UtensilsCrossed, tone: 'emerald' },
+    { id: 'reports', label: t.navReports, icon: BarChart3, tone: 'sky' },
+    { id: 'history', label: t.navHistory, icon: History, tone: 'amber' },
+    { id: 'partners', label: t.navPartners, icon: Users, tone: 'violet' },
+  ];
+
+  const mobileMainTabs: Array<{
+    id: AppView;
     shortLabel: string;
     icon: typeof LayoutDashboard;
   }> = [
-    { id: 'dashboard', label: t.navDashboard, shortLabel: t.navDashboard, icon: LayoutDashboard },
-    { id: 'entry', label: t.navEntry, shortLabel: lang === 'bn' ? 'বিক্রয়' : 'Sales', icon: ClipboardPlus },
-    { id: 'products', label: t.navProducts, shortLabel: lang === 'bn' ? 'পণ্য' : 'Menu', icon: UtensilsCrossed },
-    { id: 'reports', label: t.navReports, shortLabel: t.navReports, icon: BarChart3 },
-    { id: 'history', label: t.navHistory, shortLabel: lang === 'bn' ? 'ইতিহাস' : 'History', icon: History },
+    { id: 'dashboard', shortLabel: lang === 'bn' ? 'হোম' : 'Home', icon: LayoutDashboard },
+    { id: 'entry', shortLabel: lang === 'bn' ? 'বিক্রয়' : 'Sales', icon: ClipboardPlus },
+    { id: 'expenses', shortLabel: lang === 'bn' ? 'খরচ' : 'Expenses', icon: Receipt },
+    { id: 'reports', shortLabel: lang === 'bn' ? 'রিপোর্ট' : 'Reports', icon: BarChart3 },
   ];
 
+  const moreActive = view === 'products' || view === 'history' || view === 'partners';
+
   return (
-    <div className="min-h-screen bg-[#F9F7F2] text-[#1E2B24] flex flex-col lg:flex-row">
+    <div className="min-h-screen text-[#1A2921] flex flex-col lg:flex-row">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-[#E6E0D4] lg:fixed lg:inset-y-0 lg:left-0 z-30 no-print">
-        <div className="px-6 py-5 border-b border-[#EFEAE0] flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[#143D2B] text-white flex items-center justify-center shrink-0">
-            <Leaf className="w-5 h-5" />
-          </div>
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 glass-sidebar lg:fixed lg:inset-y-0 lg:left-0 z-30 no-print">
+        <div className="px-6 py-5 border-b border-[#143D2B]/8 flex items-center gap-3">
+          <GlassIcon icon={Leaf} tone="forest" size="md" />
           <span className="font-display text-lg font-bold tracking-tight text-[#143D2B] whitespace-nowrap">
             {t.brand}
           </span>
         </div>
 
-        <nav className="flex-1 px-3 py-5 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
+        <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
+          {sidebarItems.map((item) => {
             const active = view === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setView(item.id);
-                  if (item.id === 'dashboard' || item.id === 'history') {
-                    refreshMonthItemsAndSales().catch(() => {});
-                  }
-                  window.scrollTo({ top: 0 });
-                }}
-                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                onClick={() => handleNavigate(item.id)}
+                className={`w-full min-h-[46px] px-3 py-2 rounded-2xl flex items-center gap-3 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-[#143D2B] text-white'
-                    : 'text-[#56655D] hover:bg-[#F9F7F2] hover:text-[#143D2B]'
+                    ? 'btn-3d-forest text-white'
+                    : 'text-[#52645A] hover:bg-white/60 hover:text-[#143D2B]'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <GlassIcon
+                  icon={item.icon}
+                  tone={active ? 'frost' : item.tone}
+                  size="xs"
+                />
                 <span>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#EFEAE0] space-y-3">
+        <div className="p-4 border-t border-[#143D2B]/8 space-y-2.5">
           <PWAInstallButton lang={lang} variant="sidebar" />
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-xs text-[#56655D] truncate">{t.language}</span>
+
+          <div className="rounded-2xl bg-white/65 border border-white/85 px-3.5 py-2.5 shadow-xs">
+            <p className="text-xs font-bold text-[#143D2B] truncate">
+              {activePartner.displayName}
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleLockApp}
+              className="flex-1 min-h-[38px] px-2.5 rounded-xl btn-3d-forest text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'লক করুন' : 'Lock'}</span>
+            </button>
             <button
               type="button"
               onClick={toggleLanguage}
-              className="px-3 py-1.5 rounded-lg border border-[#E6E0D4] bg-[#F9F7F2] text-xs font-semibold text-[#143D2B] hover:bg-[#EBF2EE] transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[38px] px-3 rounded-xl bg-white/75 border border-white/85 shadow-xs text-xs font-semibold text-[#143D2B] hover:bg-white cursor-pointer whitespace-nowrap"
             >
               {lang === 'en' ? 'বাংলা' : 'EN'}
             </button>
           </div>
-          <div className="px-1">
-            <p className="text-xs font-medium text-[#1E2B24] truncate">
-              {user.displayName || 'Admin'}
-            </p>
-            <p className="text-[11px] text-[#56655D] truncate">{user.email}</p>
-          </div>
+
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E6E0D4] text-xs font-semibold text-[#56655D] hover:text-red-700 hover:border-red-200 hover:bg-red-50/50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[34px] px-2 rounded-xl text-[11px] font-medium text-[#6B7B72] hover:text-red-700 hover:bg-red-50/60 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3 h-3" />
             <span>{t.signOut}</span>
           </button>
         </div>
       </aside>
 
-      {/* Mobile Compact Sticky Header (52px high) */}
-      <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-[#E6E0D4] px-4 flex items-center justify-between gap-3 no-print">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-[#143D2B] text-white flex items-center justify-center shrink-0">
-            <Leaf className="w-4 h-4" />
+      {/* Mobile Compact Sticky Header */}
+      <header className="lg:hidden sticky top-0 z-30 h-[56px] glass-bar border-b px-4 flex items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <GlassIcon icon={Leaf} tone="forest" size="xs" />
+          <div className="min-w-0">
+            <p className="font-display text-sm font-bold text-[#143D2B] truncate leading-tight">
+              {t.brand}
+            </p>
+            <p className="text-[10px] text-[#52645A] truncate leading-none">
+              {activePartner.displayName}
+            </p>
           </div>
-          <span className="font-display text-base font-bold text-[#143D2B] truncate whitespace-nowrap">
-            {t.brand}
-          </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -373,17 +535,17 @@ function AppShell() {
           <button
             type="button"
             onClick={toggleLanguage}
-            className="min-h-[36px] px-2.5 rounded-lg border border-[#E6E0D4] bg-[#F9F7F2] text-xs font-semibold text-[#143D2B] cursor-pointer whitespace-nowrap"
+            className="min-h-[34px] px-2.5 rounded-xl bg-white/75 border border-white/85 shadow-xs text-xs font-semibold text-[#143D2B] cursor-pointer whitespace-nowrap"
           >
             {lang === 'en' ? 'বাংলা' : 'EN'}
           </button>
           <button
             type="button"
-            onClick={handleSignOut}
-            aria-label={t.signOut}
-            className="w-9 h-9 rounded-lg border border-[#E6E0D4] text-[#56655D] flex items-center justify-center cursor-pointer"
+            onClick={handleLockApp}
+            aria-label={t.lockApp}
+            className="w-9 h-9 rounded-xl bg-white/75 border border-white/85 shadow-xs text-[#143D2B] flex items-center justify-center cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
+            <Lock className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -395,29 +557,49 @@ function AppShell() {
             <DashboardView
               lang={lang}
               sales={sales}
+              expenses={expenses}
+              drawings={drawings}
               currentMonthItems={currentMonthItems}
               loading={loadingData}
               onGoToEntry={handleGoToEntry}
-              onGoToHistory={() => setView('history')}
-              onGoToReports={() => setView('reports')}
+              onGoToExpenses={() => handleNavigate('expenses')}
+              onGoToHistory={() => handleNavigate('history')}
+              onGoToReports={() => handleNavigate('reports')}
             />
           )}
 
           {view === 'entry' && (
             <DailyEntryView
               lang={lang}
+              activePartner={activePartner}
               products={products}
+              expenses={expenses}
               selectedDate={entryDate}
               onChangeDate={setEntryDate}
               onSaved={handleSaleSaved}
               onNotify={notify}
-              onGoToProducts={() => setView('products')}
+              onGoToProducts={() => handleNavigate('products')}
+            />
+          )}
+
+          {view === 'expenses' && (
+            <ExpensesView
+              lang={lang}
+              activePartner={activePartner}
+              partners={partners}
+              sales={sales}
+              expenses={expenses}
+              drawings={drawings}
+              loading={loadingData}
+              onRefresh={refreshExpensesAndDrawings}
+              onNotify={notify}
             />
           )}
 
           {view === 'products' && (
             <ProductsView
               lang={lang}
+              isOwner={isOwner}
               products={products}
               loading={loadingData}
               onRefresh={refreshProducts}
@@ -429,6 +611,8 @@ function AppShell() {
             <ReportsView
               lang={lang}
               sales={sales}
+              expenses={expenses}
+              drawings={drawings}
               onNotify={notify}
             />
           )}
@@ -436,7 +620,9 @@ function AppShell() {
           {view === 'history' && (
             <HistoryView
               lang={lang}
+              isOwner={isOwner}
               sales={sales}
+              expenses={expenses}
               products={products}
               loading={loadingData}
               onEditDate={handleGoToEntry}
@@ -444,44 +630,159 @@ function AppShell() {
               onNotify={notify}
             />
           )}
+
+          {view === 'partners' && (
+            <PartnersView
+              lang={lang}
+              activePartner={activePartner}
+              partners={partners}
+              drawings={drawings}
+              onRefreshPartners={refreshPartners}
+              onLockApp={handleLockApp}
+              onNotify={notify}
+            />
+          )}
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom Navigation (62px high) */}
+      {/* Mobile More Bottom Sheet */}
+      {moreOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 bg-[#0E2419]/35 backdrop-blur-md flex items-end no-print"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="w-full glass-card rounded-t-3xl p-5 pb-8 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2.5 border-b border-[#143D2B]/10">
+              <p className="text-sm font-bold text-[#143D2B]">{activePartner.displayName}</p>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                className="w-9 h-9 rounded-xl bg-white/70 border border-white/85 text-[#52645A] flex items-center justify-center cursor-pointer"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {(
+                [
+                  { id: 'products' as AppView, label: t.navProducts, icon: UtensilsCrossed, tone: 'emerald' as GlassIconTone },
+                  { id: 'history' as AppView, label: t.navHistory, icon: History, tone: 'amber' as GlassIconTone },
+                  { id: 'partners' as AppView, label: t.navPartners, icon: Users, tone: 'violet' as GlassIconTone },
+                ] as const
+              ).map((item) => {
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavigate(item.id)}
+                    className={`w-full min-h-[50px] px-3.5 rounded-2xl flex items-center gap-3 text-sm font-semibold cursor-pointer transition-all ${
+                      active
+                        ? 'btn-3d-forest text-white'
+                        : 'bg-white/65 border border-white/85 text-[#1A2921] hover:bg-white'
+                    }`}
+                  >
+                    <GlassIcon icon={item.icon} tone={active ? 'frost' : item.tone} size="xs" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-[#143D2B]/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleLockApp}
+                className="min-h-[44px] px-3 rounded-2xl btn-3d-forest text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'অ্যাকাউন্ট বদল' : 'Switch Partner'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="min-h-[44px] px-3 rounded-2xl bg-white/75 border border-white/85 text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{t.signOut}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Fixed Bottom Navigation */}
       <nav
         aria-label="Primary navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E6E0D4] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 glass-bar border-t pb-safe no-print"
       >
-        <div className="grid grid-cols-5 h-[62px] items-center">
-          {navItems.map((item) => {
+        <div className="grid grid-cols-5 h-[64px] items-center">
+          {mobileMainTabs.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setView(item.id);
-                  window.scrollTo({ top: 0 });
-                }}
+                onClick={() => handleNavigate(item.id)}
                 className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                  active ? 'text-[#143D2B]' : 'text-[#7A8780]'
+                  active ? 'text-[#143D2B]' : 'text-[#6B7B72]'
                 }`}
               >
-                <Icon
-                  className={`w-5 h-5 ${active ? 'text-[#D96B27]' : ''}`}
-                  strokeWidth={active ? 2.4 : 1.9}
-                />
-                <span className={`text-[10px] leading-tight truncate max-w-[68px] ${active ? 'font-bold text-[#143D2B]' : 'font-medium'}`}>
+                <span
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+                    active ? 'btn-3d-orange text-white shadow-sm' : ''
+                  }`}
+                >
+                  <Icon className="w-4.5 h-4.5" strokeWidth={active ? 2.4 : 1.9} />
+                </span>
+                <span
+                  className={`text-[10px] leading-tight truncate max-w-[68px] ${
+                    active ? 'font-bold text-[#143D2B]' : 'font-medium'
+                  }`}
+                >
                   {item.shortLabel}
                 </span>
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              moreActive || moreOpen ? 'text-[#143D2B]' : 'text-[#6B7B72]'
+            }`}
+          >
+            <span
+              className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+                moreActive || moreOpen ? 'btn-3d-forest text-white shadow-sm' : ''
+              }`}
+            >
+              <MoreHorizontal className="w-4.5 h-4.5" strokeWidth={moreActive || moreOpen ? 2.4 : 1.9} />
+            </span>
+            <span
+              className={`text-[10px] leading-tight ${
+                moreActive || moreOpen ? 'font-bold text-[#143D2B]' : 'font-medium'
+              }`}
+            >
+              {lang === 'bn' ? 'আরও' : 'More'}
+            </span>
+          </button>
         </div>
       </nav>
 
-      <OfflineIndicator lang={lang} />
+      <OfflineIndicator
+        lang={lang}
+        onSynced={() => {
+          refreshAllMetrics().catch(() => {});
+        }}
+      />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );

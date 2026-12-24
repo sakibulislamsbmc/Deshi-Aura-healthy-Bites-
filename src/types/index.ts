@@ -2,11 +2,27 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type Language = 'en' | 'bn';
 
-export type AppView = 'dashboard' | 'entry' | 'products' | 'reports' | 'history';
+export type AppView =
+  | 'dashboard'
+  | 'entry'
+  | 'expenses'
+  | 'products'
+  | 'reports'
+  | 'history'
+  | 'partners';
 
 export type ReportTab = 'daily' | 'weekly' | 'monthly';
 
-export type ProductCategory = 'Beverages' | 'Sandwiches' | 'Bowls' | 'Boxes' | 'Salads' | 'Snacks' | 'Other';
+export type SaleShift = 'morning' | 'afternoon';
+
+export type ProductCategory =
+  | 'Beverages'
+  | 'Sandwiches'
+  | 'Bowls'
+  | 'Boxes'
+  | 'Salads'
+  | 'Snacks'
+  | 'Other';
 
 export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Beverages',
@@ -18,6 +34,35 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Other',
 ];
 
+export type ExpenseCategory =
+  | 'groceries'
+  | 'packaging'
+  | 'utilities'
+  | 'transport'
+  | 'staff'
+  | 'rent'
+  | 'maintenance'
+  | 'marketing'
+  | 'other';
+
+export const EXPENSE_CATEGORIES: Array<{
+  id: ExpenseCategory;
+  en: string;
+  bn: string;
+}> = [
+  { id: 'groceries', en: 'Groceries & Raw Items', bn: 'বাজার ও কাঁচামাল' },
+  { id: 'packaging', en: 'Packaging & Boxes', bn: 'প্যাকেজিং ও বক্স' },
+  { id: 'utilities', en: 'Gas, Electricity & Water', bn: 'গ্যাস, বিদ্যুৎ ও পানি' },
+  { id: 'transport', en: 'Transport & Delivery', bn: 'যাতায়াত ও ডেলিভারি' },
+  { id: 'staff', en: 'Staff & Wages', bn: 'স্টাফ ও মজুরি' },
+  { id: 'rent', en: 'Shop Rent', bn: 'দোকান ভাড়া' },
+  { id: 'maintenance', en: 'Equipment & Repair', bn: 'মেরামত ও সরঞ্জাম' },
+  { id: 'marketing', en: 'Marketing & Ads', bn: 'প্রচার ও মার্কেটিং' },
+  { id: 'other', en: 'Other Expenses', bn: 'অন্যান্য খরচ' },
+];
+
+export type PartnerRole = 'owner' | 'partner';
+
 export const BOOTSTRAPPED_OWNER_EMAIL = 'sakibulislamsbmc@gmail.com';
 
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -26,9 +71,12 @@ export const VALID_DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export interface SchemaBounds {
   maxProductId: number;
   maxName: number;
+  maxTitle: number;
   maxCategory: number;
   maxNotes: number;
+  maxReason: number;
   maxPrice: number;
+  maxAmount: number;
   maxQty: number;
   maxSortOrder: number;
 }
@@ -36,9 +84,12 @@ export interface SchemaBounds {
 export const SCHEMA_BOUNDS: SchemaBounds = {
   maxProductId: 64,
   maxName: 100,
+  maxTitle: 120,
   maxCategory: 50,
   maxNotes: 500,
+  maxReason: 300,
   maxPrice: 100000,
+  maxAmount: 10000000,
   maxQty: 100000,
   maxSortOrder: 10000,
 };
@@ -51,11 +102,43 @@ export interface AdminUser {
   createdAt?: Timestamp | null;
 }
 
+export interface AuthorizedEmail {
+  email: string;
+  partnerName: string;
+  role: PartnerRole;
+  addedBy: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface PartnerProfile {
+  partnerId: string;
+  displayName: string;
+  role: PartnerRole;
+  titleBn?: string;
+  pinSalt: string;
+  pinHash: string;
+  patternSalt?: string;
+  patternHash?: string;
+  hasPattern: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  updatedBy: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ActivePartnerSession {
+  partnerId: string;
+  displayName: string;
+  role: PartnerRole;
+  titleBn: string;
+}
+
 export interface ShopSettings {
   brandName: string;
   currency: 'BDT';
   timezone: 'Asia/Dhaka';
   menuSeeded: boolean;
+  partnersSeeded?: boolean;
   updatedBy: string;
   updatedAt?: Timestamp | null;
 }
@@ -88,10 +171,16 @@ export interface DailySale {
   totalRevenue: number;
   totalItems: number;
   productCount: number;
+  morningRevenue?: number;
+  morningItems?: number;
+  afternoonRevenue?: number;
+  afternoonItems?: number;
   bestSellerName: string;
   bestSellerQty: number;
   notes: string;
   entriesCount: number;
+  updatedByPartnerId?: string;
+  updatedByName?: string;
   createdBy: string;
   updatedBy: string;
   createdAt?: Timestamp | null;
@@ -103,11 +192,62 @@ export interface SaleLineItem {
   productId: string;
   productName: string;
   productNameBn?: string;
+  shift?: SaleShift;
   unitPrice: number;
   quantity: number;
   subtotal: number;
   updatedBy: string;
   updatedAt?: Timestamp | null;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  dateKey: string;
+  shift?: SaleShift;
+  category: ExpenseCategory;
+  title: string;
+  vendor: string;
+  amount: number;
+  notes: string;
+  partnerId: string;
+  partnerName: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ExpenseInput {
+  dateKey: string;
+  shift: SaleShift;
+  category: ExpenseCategory;
+  title: string;
+  vendor: string;
+  amount: number;
+  notes: string;
+}
+
+export interface PartnerDrawing {
+  id: string;
+  dateKey: string;
+  partnerId: string;
+  partnerName: string;
+  amount: number;
+  reason: string;
+  recordedByPartnerId: string;
+  recordedByName: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface DrawingInput {
+  dateKey: string;
+  partnerId: string;
+  partnerName: string;
+  amount: number;
+  reason: string;
 }
 
 export interface SaleEntryDraftRow {
@@ -131,6 +271,15 @@ export interface ProductBreakdownRow {
   unitPriceDisplay: string;
   quantity: number;
   revenue: number;
+  sharePercent: number;
+}
+
+export interface ExpenseCategoryBreakdownRow {
+  category: ExpenseCategory;
+  labelEn: string;
+  labelBn: string;
+  amount: number;
+  count: number;
   sharePercent: number;
 }
 
@@ -174,4 +323,43 @@ export const INITIAL_HEALTHY_BITES_MENU: Array<{
   { id: 'oats-bowl', name: 'Oats Bowl', nameBn: 'ওটস বোল', category: 'Bowls', price: 120, sortOrder: 4 },
   { id: 'power-protein-box', name: 'Power Protein Box', nameBn: 'পাওয়ার প্রোটিন বক্স', category: 'Boxes', price: 150, sortOrder: 5 },
   { id: 'mix-protein-salad', name: 'Mix Protein Salad', nameBn: 'মিক্স প্রোটিন সালাদ', category: 'Salads', price: 100, sortOrder: 6 },
+];
+
+/** Initial partner profiles containing ONLY salted PBKDF2-SHA256 hashes (no plaintext credentials) */
+export const INITIAL_PARTNERS_SEED: Array<{
+  partnerId: string;
+  displayName: string;
+  role: PartnerRole;
+  titleBn: string;
+  pinSalt: string;
+  pinHash: string;
+  sortOrder: number;
+}> = [
+  {
+    partnerId: 'sakibul',
+    displayName: 'Sakibul Islam Sabbir',
+    role: 'owner',
+    titleBn: 'প্রধান অ্যাডমিন',
+    pinSalt: 'a7f31c9e42d805b19364e2f0a8c57d13',
+    pinHash: '8d7c42353e6579e016e7b53cf378083b3792ddca226bccce26faadd4de736127',
+    sortOrder: 1,
+  },
+  {
+    partnerId: 'rumman',
+    displayName: 'Rumman Chaudhary',
+    role: 'partner',
+    titleBn: 'দ্বিতীয় অ্যাডমিন',
+    pinSalt: 'c4e92b17f6038a5d21e8c74b90a35f62',
+    pinHash: '74b4f4eced80fd34ea3536f56dc20817ef841d61b87b9f2438e0ea28fcf3e881',
+    sortOrder: 2,
+  },
+  {
+    partnerId: 'liza',
+    displayName: 'Jannatul Fardous Liza',
+    role: 'partner',
+    titleBn: 'তৃতীয় অ্যাডমিন',
+    pinSalt: '8d12f6c5a93e407b5c82d1e9f3a64b08',
+    pinHash: '06b8f923482e7fb19fb240da129d92dfc9da3d1384c9d51de11c7b34f4e38d40',
+    sortOrder: 3,
+  },
 ];

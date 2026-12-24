@@ -2,6 +2,7 @@ import { LogOut, ShieldAlert, Leaf } from 'lucide-react';
 import type { Language } from '@/src/types';
 import { useTranslations } from '@/src/lib/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
+import { GlassIcon } from './GlassIcon';
 
 interface AuthGateProps {
   mode: 'signin' | 'unauthorized';
@@ -27,14 +28,12 @@ export function AuthGate({
   const t = useTranslations(lang);
 
   return (
-    <div className="min-h-screen bg-[#F9F7F2] flex flex-col lg:grid lg:grid-cols-12">
+    <div className="min-h-screen flex flex-col lg:grid lg:grid-cols-12">
       {/* Left Brand / Sign-In Panel */}
       <div className="flex-1 lg:col-span-6 flex flex-col justify-between p-6 sm:p-10 lg:p-14">
         <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#143D2B] text-[#F9F7F2] flex items-center justify-center shrink-0">
-              <Leaf className="w-5 h-5" />
-            </div>
+          <div className="flex items-center gap-3">
+            <GlassIcon icon={Leaf} tone="forest" size="md" />
             <span className="font-display text-lg font-bold tracking-tight text-[#143D2B] whitespace-nowrap">
               {t.brandFull}
             </span>
@@ -42,13 +41,13 @@ export function AuthGate({
           <button
             type="button"
             onClick={onToggleLang}
-            className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-[#E6E0D4] bg-white text-xs font-semibold text-[#143D2B] hover:bg-[#EBF2EE] transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-4 py-1.5 rounded-xl glass-card text-xs font-semibold text-[#143D2B] hover:scale-[1.02] transition-all cursor-pointer whitespace-nowrap"
           >
             {lang === 'en' ? 'বাংলা' : 'EN'}
           </button>
         </div>
 
-        <div className="my-10 lg:my-0 max-w-md w-full mx-auto lg:mx-0">
+        <div className="my-10 lg:my-0 max-w-md w-full mx-auto lg:mx-0 glass-card rounded-3xl p-7 sm:p-9">
           {mode === 'signin' ? (
             <>
               <p className="text-xs font-semibold text-[#D96B27] mb-3">
@@ -57,12 +56,12 @@ export function AuthGate({
               <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#143D2B] tracking-tight leading-tight text-balance">
                 {t.authTitle}
               </h1>
-              <p className="mt-3 text-base text-[#56655D] leading-relaxed">
+              <p className="mt-3 text-sm sm:text-base text-[#52645A] leading-relaxed">
                 {t.authSubtitle}
               </p>
 
               {authError && (
-                <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-sm text-red-800">
+                <div className="mt-5 p-3.5 rounded-2xl border border-red-200/80 bg-red-50/85 backdrop-blur-md text-sm text-red-800">
                   {authError}
                 </div>
               )}
@@ -71,7 +70,7 @@ export function AuthGate({
                 type="button"
                 disabled={busy}
                 onClick={onSignIn}
-                className="mt-7 w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#143D2B] text-white text-sm font-semibold hover:bg-[#1D523B] active:scale-[0.99] transition-all flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
+                className="mt-7 w-full min-h-[50px] px-6 py-3 rounded-2xl btn-3d-forest text-white text-sm font-semibold active:scale-[0.99] transition-all flex items-center justify-center gap-3 disabled:opacity-60 cursor-pointer"
               >
                 <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -97,23 +96,23 @@ export function AuthGate({
 
               <PWAInstallButton lang={lang} variant="inline" />
 
-              <p className="mt-5 text-xs text-[#56655D]">
+              <p className="mt-5 text-xs text-[#52645A]">
                 {t.currencyNote}
               </p>
             </>
           ) : (
             <>
-              <div className="w-12 h-12 rounded-2xl bg-[#FDF1E8] text-[#D96B27] flex items-center justify-center mb-5">
-                <ShieldAlert className="w-6 h-6" />
+              <div className="mb-5">
+                <GlassIcon icon={ShieldAlert} tone="orange" size="lg" />
               </div>
               <h1 className="font-display text-3xl font-bold text-[#143D2B] tracking-tight">
                 {t.unauthorizedTitle}
               </h1>
-              <p className="mt-3 text-base text-[#56655D] leading-relaxed">
+              <p className="mt-3 text-base text-[#52645A] leading-relaxed">
                 {t.unauthorizedDesc}
               </p>
               {userEmail && (
-                <p className="mt-4 text-sm font-mono text-[#1E2B24] bg-white border border-[#E6E0D4] rounded-xl px-4 py-2.5 inline-block">
+                <p className="mt-4 text-sm font-mono text-[#1A2921] bg-white/70 border border-white/85 rounded-xl px-4 py-2.5 inline-block">
                   {userEmail}
                 </p>
               )}
@@ -121,7 +120,7 @@ export function AuthGate({
                 <button
                   type="button"
                   onClick={onSignOut}
-                  className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#143D2B] text-white text-sm font-semibold hover:bg-[#1D523B] transition-colors inline-flex items-center gap-2 cursor-pointer"
+                  className="min-h-[46px] px-5 py-2.5 rounded-2xl btn-3d-forest text-white text-sm font-semibold transition-all inline-flex items-center gap-2 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>{t.signOut}</span>
@@ -131,7 +130,7 @@ export function AuthGate({
           )}
         </div>
 
-        <p className="text-xs text-[#56655D]">
+        <p className="text-xs text-[#52645A]">
           {t.brandFull} · {t.brandSub}
         </p>
       </div>
@@ -144,10 +143,10 @@ export function AuthGate({
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0C261B]/80 via-[#143D2B]/20 to-transparent" />
-        <div className="absolute bottom-10 left-10 right-10 text-white">
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0C261B]/82 via-[#143D2B]/22 to-transparent" />
+        <div className="absolute bottom-10 left-10 right-10 glass-dark rounded-3xl p-6 text-white">
           <p className="font-display text-2xl font-semibold leading-snug max-w-md text-balance">
-            Fast daily entries, accurate historical pricing, and printable sales reports.
+            Fast daily entries, morning & afternoon shifts, offline auto-sync, and printable audit reports.
           </p>
           <p className="mt-2 text-sm text-[#EBF2EE]/85">
             Masala Tea · Brown Sandwich · Chia Bowl · Oats Bowl · Power Protein Box · Mix Protein Salad

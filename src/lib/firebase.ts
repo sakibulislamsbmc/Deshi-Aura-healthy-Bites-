@@ -1,16 +1,53 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  waitForPendingWrites,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { type FirestoreErrorInfo, OperationType } from '@/src/types';
 
 const app = initializeApp(firebaseConfig);
 
+function createOfflineReadyFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    // Fallback for environments where multi-tab IndexedDB persistence is restricted
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
 // CRITICAL: Pass explicit firestoreDatabaseId for Enterprise Edition database
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = createOfflineReadyFirestore();
 export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function flushPendingOfflineWrites(): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  try {
+    await waitForPendingWrites(db);
+  } catch {
+    // Ignore transient network errors; Firestore retries automatically
+  }
+}
 
 export function handleFirestoreError(
   error: unknown,
@@ -39,12 +76,14 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.toLowerCase().includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
       return false;
     }
     // Permission denied confirms Firestore is reachable and rules are active
@@ -61,7 +100,7 @@ export function extractFriendlyErrorMessage(error: unknown, fallback: string): s
         return `Firestore quota exceeded for today. Quota resets at midnight Pacific time. (${parsed.error})`;
       }
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Permission denied. Please verify you are signed in with an authorized administrator account.';
+        return 'Permission denied. Please verify you are signed in with an authorized account.';
       }
       return parsed.error;
     }

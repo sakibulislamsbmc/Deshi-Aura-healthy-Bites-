@@ -5,76 +5,60 @@
       "description": "Authorized administrator account granting access to Deshi Aura sales data.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID of the administrator."
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 160,
-          "description": "Verified email address of the administrator."
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "description": "Display name of the administrator."
-        },
-        "role": {
-          "type": "string",
-          "enum": ["owner", "admin"],
-          "description": "Administrative role."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when admin access was granted."
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "role", "createdAt"]
     },
-    "ShopSettings": {
-      "title": "ShopSettings",
-      "description": "Store metadata and one-time menu initialization sentinel.",
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Partner email allowlist enabling Google database connection on partner phones.",
       "type": "object",
       "properties": {
-        "brandName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "description": "Brand display name."
-        },
-        "currency": {
-          "type": "string",
-          "enum": ["BDT"],
-          "description": "Store currency code."
-        },
-        "timezone": {
-          "type": "string",
-          "enum": ["Asia/Dhaka"],
-          "description": "Business timezone for daily rollups."
-        },
-        "menuSeeded": {
-          "type": "boolean",
-          "description": "Sentinel flag ensuring initial menu products are seeded only once."
-        },
-        "updatedBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who last updated settings."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
-        }
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "partner"] },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "partnerName", "role", "addedBy", "createdAt"]
+    },
+    "PartnerProfile": {
+      "title": "PartnerProfile",
+      "description": "Business partner profile storing salted PBKDF2 hashes for PIN/password and 3x3 pattern unlock.",
+      "type": "object",
+      "properties": {
+        "partnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "partner"] },
+        "titleBn": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "pinSalt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "pinHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "patternSalt": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "patternHash": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "hasPattern": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["partnerId", "displayName", "role", "pinSalt", "pinHash", "hasPattern", "isActive", "sortOrder", "updatedBy", "updatedAt"]
+    },
+    "ShopSettings": {
+      "title": "ShopSettings",
+      "description": "Store metadata and one-time initialization sentinels.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "currency": { "type": "string", "enum": ["BDT"] },
+        "timezone": { "type": "string", "enum": ["Asia/Dhaka"] },
+        "menuSeeded": { "type": "boolean" },
+        "partnersSeeded": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["brandName", "currency", "timezone", "menuSeeded", "updatedBy", "updatedAt"]
     },
@@ -83,67 +67,17 @@
       "description": "A Healthy Bites menu product with editable current unit price.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique product identifier matching the document ID."
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "description": "Product name in English."
-        },
-        "nameBn": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 100,
-          "description": "Optional product name in Bengali."
-        },
-        "category": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 50,
-          "description": "Menu category such as Beverages, Bowls, Sandwiches, Salads, Boxes."
-        },
-        "price": {
-          "type": "number",
-          "description": "Current unit price in BDT (0 to 100000)."
-        },
-        "isActive": {
-          "type": "boolean",
-          "description": "Whether the product appears in daily sales entry."
-        },
-        "sortOrder": {
-          "type": "number",
-          "description": "Display ordering index (0 to 10000)."
-        },
-        "createdBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who created the product."
-        },
-        "updatedBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who last updated the product."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nameBn": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "price": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "category", "price", "isActive", "sortOrder", "createdBy", "updatedBy", "createdAt", "updatedAt"]
     },
@@ -152,69 +86,20 @@
       "description": "Aggregated daily sales record keyed by Asia/Dhaka date YYYY-MM-DD.",
       "type": "object",
       "properties": {
-        "dateKey": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Business date in Asia/Dhaka timezone (YYYY-MM-DD)."
-        },
-        "totalRevenue": {
-          "type": "number",
-          "description": "Total revenue in BDT for the date."
-        },
-        "totalItems": {
-          "type": "number",
-          "description": "Total quantity of pieces sold on the date."
-        },
-        "productCount": {
-          "type": "number",
-          "description": "Number of distinct products sold on the date."
-        },
-        "bestSellerName": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 100,
-          "description": "Name of highest-quantity product sold that day."
-        },
-        "bestSellerQty": {
-          "type": "number",
-          "description": "Quantity sold of the best-selling product."
-        },
-        "notes": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 500,
-          "description": "Optional daily operational notes."
-        },
-        "entriesCount": {
-          "type": "number",
-          "description": "Count of times this daily record has been saved or updated."
-        },
-        "createdBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who created this daily record."
-        },
-        "updatedBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who last updated this daily record."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
-        }
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "totalRevenue": { "type": "number" },
+        "totalItems": { "type": "number" },
+        "productCount": { "type": "number" },
+        "bestSellerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "bestSellerQty": { "type": "number" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "entriesCount": { "type": "number" },
+        "updatedByPartnerId": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "updatedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "totalRevenue", "totalItems", "productCount", "bestSellerName", "bestSellerQty", "notes", "entriesCount", "createdBy", "updatedBy", "createdAt", "updatedAt"]
     },
@@ -223,58 +108,61 @@
       "description": "Historical product sale line item under a specific date preserving price at time of sale.",
       "type": "object",
       "properties": {
-        "dateKey": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Parent dateKey (YYYY-MM-DD)."
-        },
-        "productId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "ID of the product sold."
-        },
-        "productName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "description": "Snapshot of product name at time of sale."
-        },
-        "productNameBn": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 100,
-          "description": "Optional snapshot of Bengali product name."
-        },
-        "unitPrice": {
-          "type": "number",
-          "description": "Unit price in BDT preserved at the time of sale."
-        },
-        "quantity": {
-          "type": "number",
-          "description": "Quantity sold (positive integer up to 100000)."
-        },
-        "subtotal": {
-          "type": "number",
-          "description": "Calculated subtotal equal to unitPrice * quantity."
-        },
-        "updatedBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of admin who recorded this line item."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when line item was last saved."
-        }
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "productNameBn": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "unitPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "productId", "productName", "unitPrice", "quantity", "subtotal", "updatedBy", "updatedAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Itemized daily business expense (groceries, packaging, utilities, transport, etc.).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "category": {
+          "type": "string",
+          "enum": ["groceries", "packaging", "utilities", "transport", "staff", "rent", "maintenance", "marketing", "other"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "vendor": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "partnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dateKey", "category", "title", "vendor", "amount", "notes", "partnerId", "partnerName", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "PartnerDrawing": {
+      "title": "PartnerDrawing",
+      "description": "Personal cash withdrawal taken by a partner, tracked separately from business expenses.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "partnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "recordedByPartnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dateKey", "partnerId", "partnerName", "amount", "reason", "recordedByPartnerId", "recordedByName", "createdBy", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -282,9 +170,17 @@
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Authorized admin accounts with email and role."
     },
+    "/authorizedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Partner email allowlist for connecting their own devices to Firestore."
+    },
+    "/partners/{partnerId}": {
+      "schema": { "$ref": "#/entities/PartnerProfile" },
+      "description": "The three business partners with salted PBKDF2 PIN and pattern hashes."
+    },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/ShopSettings" },
-      "description": "Singleton shop settings document (id: 'shop') and menu seeding sentinel."
+      "description": "Singleton shop settings document (id: 'shop') and seeding sentinels."
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
@@ -297,6 +193,14 @@
     "/dailySales/{dateKey}/items/{productId}": {
       "schema": { "$ref": "#/entities/SaleLineItem" },
       "description": "Individual product sale snapshots for a date, preserving unit price at time of sale."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRecord" },
+      "description": "Itemized daily business expense records."
+    },
+    "/drawings/{drawingId}": {
+      "schema": { "$ref": "#/entities/PartnerDrawing" },
+      "description": "Partner personal cash withdrawal records."
     }
   }
 }
