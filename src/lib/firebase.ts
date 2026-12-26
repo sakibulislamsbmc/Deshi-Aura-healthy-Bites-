@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  signInAnonymously,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -39,6 +45,28 @@ setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function ensurePartnerCloudSession(): Promise<{
+  connected: boolean;
+  providerBlocked: boolean;
+}> {
+  if (auth.currentUser) {
+    return { connected: true, providerBlocked: false };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { connected: false, providerBlocked: false };
+  }
+  try {
+    await signInAnonymously(auth);
+    return { connected: true, providerBlocked: false };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const providerBlocked =
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/admin-restricted-operation';
+    return { connected: false, providerBlocked };
+  }
+}
 
 export async function flushPendingOfflineWrites(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;

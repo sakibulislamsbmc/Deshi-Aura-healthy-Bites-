@@ -36,6 +36,7 @@ import {
 } from '@/src/types';
 import {
   auth,
+  ensurePartnerCloudSession,
   extractFriendlyErrorMessage,
   googleProvider,
   testConnection,
@@ -51,12 +52,13 @@ import {
   fetchOrders,
   fetchPartners,
   fetchProducts,
+  getDefaultSeedPartners,
+  getDefaultSeedProducts,
 } from '@/src/lib/salesService';
 import { getOfflineAuthHint, loadOfflineSnapshot, setOfflineAuthHint } from '@/src/lib/offlineCache';
 import { getDhakaToday, getMonthRange } from '@/src/lib/dates';
 import { useTranslations } from '@/src/lib/i18n';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
-import { AuthGate } from '@/src/components/AuthGate';
 import { PartnerLoginGate } from '@/src/components/PartnerLoginGate';
 import { Toast, type ToastMessage } from '@/src/components/Toast';
 import { PWAInstallButton } from '@/src/components/PWAInstallButton';
@@ -110,6 +112,8 @@ function AppShell() {
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const attemptedPartnerSessionRef = useRef(false);
+  const explicitDisconnectRef = useRef(false);
 
   const notify = useCallback((type: 'success' | 'error', text: string) => {
     if (toastTimerRef.current) {
@@ -142,20 +146,21 @@ function AppShell() {
     }
   }, []);
 
-  // Subscribe to Firebase Auth state changes (with offline cold-boot fallback)
+  // Subscribe to Firebase Auth state changes (with direct partner login support)
   useEffect(() => {
+    const snap = loadOfflineSnapshot();
+    setPartners(snap.partners.length > 0 ? snap.partners : getDefaultSeedPartners());
+    setProducts(snap.products.length > 0 ? snap.products : getDefaultSeedProducts());
+    if (snap.sales.length > 0) setSales(snap.sales);
+    if (snap.orders.length > 0) setOrders(snap.orders);
+    if (snap.expenses.length > 0) setExpenses(snap.expenses);
+    if (snap.drawings.length > 0) setDrawings(snap.drawings);
+    if (snap.approvalRequests.length > 0) setApprovalRequests(snap.approvalRequests);
+
     const offlineHint = getOfflineAuthHint();
     if (typeof navigator !== 'undefined' && !navigator.onLine && offlineHint) {
-      const snap = loadOfflineSnapshot();
       setOfflineBypassEmail(offlineHint.email);
       setIsAdmin(true);
-      if (snap.partners.length > 0) setPartners(snap.partners);
-      if (snap.products.length > 0) setProducts(snap.products);
-      if (snap.sales.length > 0) setSales(snap.sales);
-      if (snap.orders.length > 0) setOrders(snap.orders);
-      if (snap.expenses.length > 0) setExpenses(snap.expenses);
-      if (snap.drawings.length > 0) setDrawings(snap.drawings);
-      if (snap.approvalRequests.length > 0) setApprovalRequests(snap.approvalRequests);
       setAuthReady(true);
     }
 
@@ -172,20 +177,28 @@ function AppShell() {
         }
         setOfflineBypassEmail(null);
         setIsAdmin(false);
-        setActivePartner(null);
-        setPartners([]);
-        setProducts([]);
-        setSales([]);
-        setOrders([]);
-        setExpenses([]);
-        setDrawings([]);
-        setApprovalRequests([]);
-        setCurrentMonthItems([]);
+        setCheckingAdmin(false);
         setAuthReady(true);
+
+        // On fresh partner phones without a Google session, try a silent anonymous cloud session
+        // so live PIN/pattern hashes and cloud sync work automatically when enabled in Firebase.
+        if (!attemptedPartnerSessionRef.current && !explicitDisconnectRef.current) {
+          attemptedPartnerSessionRef.current = true;
+          ensurePartnerCloudSession().catch(() => {});
+        }
         return;
       }
 
       setOfflineBypassEmail(null);
+
+      // Partner device anonymous cloud session — never run admin check or show Google errors
+      if (nextUser.isAnonymous) {
+        setIsAdmin(false);
+        setCheckingAdmin(false);
+        setAuthReady(true);
+        return;
+      }
+
       if (typeof navigator !== 'undefined' && !navigator.onLine && getOfflineAuthHint()) {
         setIsAdmin(true);
         setCheckingAdmin(false);
@@ -205,6 +218,13 @@ function AppShell() {
           setOfflineAuthHint(nextUser.email);
         } else {
           setOfflineAuthHint(null);
+          if (!authorized) {
+            setAuthError(
+              lang === 'bn'
+                ? 'এই Google অ্যাকাউন্টটি সুপার অ্যাডমিন হিসেবে অনুমোদিত নয়।'
+                : 'This Google account is not authorized as Super Admin.',
+            );
+          }
         }
       } catch (err) {
         const hintErr = getOfflineAuthHint();
@@ -251,8 +271,8 @@ function AppShell() {
         fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
       ]);
 
-      setPartners(loadedPartners);
-      setProducts(loadedProducts);
+      setPartners(loadedPartners.length > 0 ? loadedPartners : getDefaultSeedPartners());
+      setProducts(loadedProducts.length > 0 ? loadedProducts : getDefaultSeedProducts());
       setSales(loadedSales);
       setOrders(loadedOrders);
       setExpenses(loadedExpenses);
@@ -317,16 +337,17 @@ function AppShell() {
     setCurrentMonthItems(loadedMonthItems);
   }, []);
 
-  // Load Firestore / cached data once auth is ready & admin verified
+  // Sync latest partners/products & workspace data whenever a cloud session is active or partner unlocks
   useEffect(() => {
-    if (authReady && (user || offlineBypassEmail) && isAdmin) {
+    if (authReady && (user || offlineBypassEmail || activePartner)) {
       loadWorkspaceData();
     }
-  }, [authReady, user, offlineBypassEmail, isAdmin, loadWorkspaceData]);
+  }, [authReady, user, offlineBypassEmail, activePartner, loadWorkspaceData]);
 
   async function handleSignIn() {
     setAuthBusy(true);
     setAuthError(null);
+    explicitDisconnectRef.current = false;
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -341,14 +362,51 @@ function AppShell() {
 
   async function handleSignOut() {
     try {
+      explicitDisconnectRef.current = true;
       setOfflineAuthHint(null);
       setOfflineBypassEmail(null);
+      setIsAdmin(false);
       setActivePartner(null);
       setMoreOpen(false);
+      setAuthError(null);
+      setSales([]);
+      setOrders([]);
+      setExpenses([]);
+      setDrawings([]);
+      setApprovalRequests([]);
+      setCurrentMonthItems([]);
+      setPartners(getDefaultSeedPartners());
+      setProducts(getDefaultSeedProducts());
       await signOut(auth);
       setView('dashboard');
     } catch (err) {
       notify('error', extractFriendlyErrorMessage(err, t.errorGeneric));
+    }
+  }
+
+  function handlePartnerUnlock(session: ActivePartnerSession) {
+    setActivePartner(session);
+    if (!isSuperAdminPartner(session)) {
+      const current = auth.currentUser;
+      const isCurrentVerifiedOwner =
+        Boolean(current?.email) &&
+        current!.email!.trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase() &&
+        isAdmin;
+      const isUnauthorizedGoogle =
+        Boolean(current) && !current!.isAnonymous && !isCurrentVerifiedOwner;
+      if (!current || isUnauthorizedGoogle) {
+        explicitDisconnectRef.current = false;
+        const switchPromise = isUnauthorizedGoogle
+          ? signOut(auth).then(() => ensurePartnerCloudSession())
+          : ensurePartnerCloudSession();
+        switchPromise
+          .then(({ connected }) => {
+            if (connected) {
+              loadWorkspaceData().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -419,45 +477,18 @@ function AppShell() {
     );
   }
 
-  const connectedEmail = user?.email ?? offlineBypassEmail;
+  const connectedEmail = user && !user.isAnonymous ? user.email : offlineBypassEmail;
   const isGoogleSuperAdminVerified =
     Boolean(connectedEmail) &&
     connectedEmail?.trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase() &&
     isAdmin;
 
-  if (!user && !offlineBypassEmail) {
-    return (
-      <AuthGate
-        mode="signin"
-        lang={lang}
-        onToggleLang={toggleLanguage}
-        authError={authError}
-        busy={authBusy}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  if (!isAdmin) {
-    return (
-      <AuthGate
-        mode="unauthorized"
-        lang={lang}
-        onToggleLang={toggleLanguage}
-        userEmail={connectedEmail}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
   if (!activePartner) {
     return (
       <PartnerLoginGate
         lang={lang}
-        partners={partners}
-        loading={loadingData && partners.length === 0}
+        partners={partners.length > 0 ? partners : getDefaultSeedPartners()}
+        loading={false}
         googleEmail={connectedEmail}
         isGoogleSuperAdminVerified={isGoogleSuperAdminVerified}
         googleBusy={authBusy}
@@ -465,12 +496,12 @@ function AppShell() {
         onToggleLang={toggleLanguage}
         onGoogleSignIn={handleSignIn}
         onDisconnectGoogle={handleSignOut}
-        onUnlock={(session) => setActivePartner(session)}
+        onUnlock={handlePartnerUnlock}
       />
     );
   }
 
-  const isOwner = isSuperAdminPartner(activePartner);
+  const isOwner = isSuperAdminPartner(activePartner) && isGoogleSuperAdminVerified;
   const pendingApprovalCount = isOwner
     ? approvalRequests.filter((r) => r.status === 'pending').length
     : 0;

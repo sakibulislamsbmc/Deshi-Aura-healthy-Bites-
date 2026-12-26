@@ -66,6 +66,38 @@ function requireVerifiedUid(): string {
   return user.uid;
 }
 
+function getCurrentCloudUid(): string | null {
+  return auth.currentUser?.uid || null;
+}
+
+export function getDefaultSeedPartners(): PartnerProfile[] {
+  return INITIAL_PARTNERS_SEED.map((p) => ({
+    ...p,
+    patternSalt: '',
+    patternHash: '',
+    hasPattern: false,
+    isActive: true,
+    updatedBy: 'seed',
+    updatedAt: null,
+  }));
+}
+
+export function getDefaultSeedProducts(): Product[] {
+  return INITIAL_HEALTHY_BITES_MENU.map((item) => ({
+    id: item.id,
+    name: item.name,
+    nameBn: item.nameBn,
+    category: item.category,
+    price: item.price,
+    isActive: true,
+    sortOrder: item.sortOrder,
+    createdBy: 'seed',
+    updatedBy: 'seed',
+    createdAt: null,
+    updatedAt: null,
+  }));
+}
+
 function clampString(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
@@ -108,8 +140,10 @@ export async function checkIsAuthorizedAdmin(
  */
 export async function ensureInitialWorkspaceSeeded(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-  const uid = auth.currentUser?.uid;
-  if (!uid) return;
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  if ((user.email || '').trim().toLowerCase() !== BOOTSTRAPPED_OWNER_EMAIL.toLowerCase()) return;
+  const uid = user.uid;
   const settingsRef = doc(db, 'settings', 'shop');
 
   try {
@@ -235,6 +269,10 @@ export async function seedDefaultMenuItems(): Promise<number> {
 // Partners & Access Security
 // ---------------------------------------------------------------------------
 export async function fetchPartners(): Promise<PartnerProfile[]> {
+  if (!getCurrentCloudUid()) {
+    const cached = loadOfflineSnapshot().partners;
+    return cached.length > 0 ? cached : getDefaultSeedPartners();
+  }
   try {
     const q = query(collection(db, 'partners'), orderBy('sortOrder', 'asc'), limit(20));
     const snap = await getDocs(q);
@@ -244,27 +282,10 @@ export async function fetchPartners(): Promise<PartnerProfile[]> {
       return list;
     }
     const cached = loadOfflineSnapshot().partners;
-    return cached.length > 0 ? cached : INITIAL_PARTNERS_SEED.map((p) => ({
-      ...p,
-      patternSalt: '',
-      patternHash: '',
-      hasPattern: false,
-      isActive: true,
-      updatedBy: 'seed',
-      updatedAt: null,
-    }));
+    return cached.length > 0 ? cached : getDefaultSeedPartners();
   } catch {
     const cached = loadOfflineSnapshot().partners;
-    if (cached.length > 0) return cached;
-    return INITIAL_PARTNERS_SEED.map((p) => ({
-      ...p,
-      patternSalt: '',
-      patternHash: '',
-      hasPattern: false,
-      isActive: true,
-      updatedBy: 'seed',
-      updatedAt: null,
-    }));
+    return cached.length > 0 ? cached : getDefaultSeedPartners();
   }
 }
 
@@ -395,6 +416,10 @@ export async function deleteAuthorizedEmail(email: string): Promise<void> {
 // Products CRUD
 // ---------------------------------------------------------------------------
 export async function fetchProducts(): Promise<Product[]> {
+  if (!getCurrentCloudUid()) {
+    const cached = loadOfflineSnapshot().products;
+    return cached.length > 0 ? cached : getDefaultSeedProducts();
+  }
   try {
     const q = query(collection(db, 'products'), orderBy('sortOrder', 'asc'), limit(200));
     const snap = await getDocs(q);
@@ -403,9 +428,11 @@ export async function fetchProducts(): Promise<Product[]> {
       saveOfflineSnapshot({ products: list });
       return list;
     }
-    return loadOfflineSnapshot().products;
+    const cached = loadOfflineSnapshot().products;
+    return cached.length > 0 ? cached : getDefaultSeedProducts();
   } catch {
-    return loadOfflineSnapshot().products;
+    const cached = loadOfflineSnapshot().products;
+    return cached.length > 0 ? cached : getDefaultSeedProducts();
   }
 }
 
@@ -512,6 +539,7 @@ export async function deleteProduct(productId: string): Promise<void> {
 // Daily Sales CRUD & Shift-Aware Queries
 // ---------------------------------------------------------------------------
 export async function fetchDailySales(maxDocs = 400): Promise<DailySale[]> {
+  if (!getCurrentCloudUid()) return loadOfflineSnapshot().sales;
   try {
     const q = query(collection(db, 'dailySales'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -531,6 +559,13 @@ export async function fetchDailySaleByDate(
 ): Promise<{ summary: DailySale | null; items: SaleLineItem[] }> {
   if (!VALID_DATE_KEY_REGEX.test(dateKey)) {
     throw new Error('Invalid date format.');
+  }
+  if (!getCurrentCloudUid()) {
+    const snap = loadOfflineSnapshot();
+    return {
+      summary: snap.sales.find((s) => s.dateKey === dateKey) || null,
+      items: snap.lineItemsByDate[dateKey] || [],
+    };
   }
   try {
     const [summarySnap, itemsSnap] = await Promise.all([
@@ -567,6 +602,7 @@ export async function fetchLineItemsInRange(
   if (!VALID_DATE_KEY_REGEX.test(startDateKey) || !VALID_DATE_KEY_REGEX.test(endDateKey)) {
     throw new Error('Invalid date range.');
   }
+  if (!getCurrentCloudUid()) return getCachedLineItemsInRange(startDateKey, endDateKey);
   try {
     const q = query(
       collectionGroup(db, 'items'),
@@ -592,6 +628,7 @@ export async function fetchLineItemsInRange(
 }
 
 export async function fetchAllLineItems(maxDocs = 3000): Promise<SaleLineItem[]> {
+  if (!getCurrentCloudUid()) return getCachedLineItemsInRange('0000-01-01', '9999-12-31');
   try {
     const q = query(collectionGroup(db, 'items'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -626,7 +663,8 @@ export async function saveDailySale(params: {
   existingItems: SaleLineItem[];
   activePartner?: ActivePartnerSession | null;
 }): Promise<{ summary: DailySale; items: SaleLineItem[]; syncedNow: boolean }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${params.activePartner?.partnerId || 'partner'}`;
   const {
     dateKey,
     shift,
@@ -772,6 +810,32 @@ export async function saveDailySale(params: {
   const updatedByPartnerId = activePartner?.partnerId || '';
   const updatedByName = activePartner?.displayName || '';
 
+  const resultingSummary: DailySale = {
+    dateKey,
+    totalRevenue,
+    totalItems,
+    productCount: qtyByProduct.size,
+    morningRevenue,
+    morningItems,
+    afternoonRevenue,
+    afternoonItems,
+    bestSellerName,
+    bestSellerQty,
+    notes: cleanNotes,
+    entriesCount: nextEntriesCount,
+    updatedByPartnerId,
+    updatedByName,
+    createdBy: existingSummary?.createdBy || uid,
+    updatedBy: uid,
+    createdAt: existingSummary?.createdAt || null,
+    updatedAt: null,
+  };
+
+  if (!cloudUid) {
+    upsertCachedDailySale(resultingSummary, combinedAllItems);
+    return { summary: resultingSummary, items: combinedAllItems, syncedNow: false };
+  }
+
   try {
     const batch = writeBatch(db);
 
@@ -846,28 +910,6 @@ export async function saveDailySale(params: {
     }
 
     const { syncedNow } = await withOfflineGrace(batch.commit());
-
-    const resultingSummary: DailySale = {
-      dateKey,
-      totalRevenue,
-      totalItems,
-      productCount: qtyByProduct.size,
-      morningRevenue,
-      morningItems,
-      afternoonRevenue,
-      afternoonItems,
-      bestSellerName,
-      bestSellerQty,
-      notes: cleanNotes,
-      entriesCount: nextEntriesCount,
-      updatedByPartnerId,
-      updatedByName,
-      createdBy: existingSummary?.createdBy || uid,
-      updatedBy: uid,
-      createdAt: existingSummary?.createdAt || null,
-      updatedAt: null,
-    };
-
     upsertCachedDailySale(resultingSummary, combinedAllItems);
     return { summary: resultingSummary, items: combinedAllItems, syncedNow };
   } catch (error) {
@@ -876,9 +918,12 @@ export async function saveDailySale(params: {
 }
 
 export async function deleteDailySale(dateKey: string): Promise<void> {
-  requireVerifiedUid();
   if (!VALID_DATE_KEY_REGEX.test(dateKey)) {
     throw new Error('Invalid date key.');
+  }
+  if (!getCurrentCloudUid()) {
+    removeCachedDailySale(dateKey);
+    return;
   }
   try {
     let docsToDelete: Array<{ ref: ReturnType<typeof doc> }> = [];
@@ -904,6 +949,7 @@ export async function deleteDailySale(dateKey: string): Promise<void> {
 // Daily Business Expenses CRUD (with Shift)
 // ---------------------------------------------------------------------------
 export async function fetchExpenses(maxDocs = 1000): Promise<ExpenseRecord[]> {
+  if (!getCurrentCloudUid()) return loadOfflineSnapshot().expenses;
   try {
     const q = query(collection(db, 'expenses'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -922,7 +968,8 @@ export async function createExpense(
   input: ExpenseInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ record: ExpenseRecord; syncedNow: boolean }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${activePartner.partnerId}`;
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
@@ -948,13 +995,22 @@ export async function createExpense(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'expenses', id), payload));
-    const record: ExpenseRecord = { ...payload, createdAt: null, updatedAt: null };
+  const record: ExpenseRecord = { ...payload, createdAt: null, updatedAt: null };
+  const saveLocal = () => {
     const cached = [record, ...loadOfflineSnapshot().expenses.filter((e) => e.id !== id)].sort(
       (a, b) => b.dateKey.localeCompare(a.dateKey),
     );
     saveOfflineSnapshot({ expenses: cached });
+  };
+
+  if (!cloudUid) {
+    saveLocal();
+    return { record, syncedNow: false };
+  }
+
+  try {
+    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'expenses', id), payload));
+    saveLocal();
     return { record, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `expenses/${id}`);
@@ -966,7 +1022,8 @@ export async function updateExpense(
   input: ExpenseInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ syncedNow: boolean }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${activePartner.partnerId}`;
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
@@ -986,6 +1043,18 @@ export async function updateExpense(
     updatedBy: uid,
   };
 
+  const saveLocal = () => {
+    const cached = loadOfflineSnapshot()
+      .expenses.map((e) => (e.id === expenseId ? { ...e, ...patch } : e))
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    saveOfflineSnapshot({ expenses: cached });
+  };
+
+  if (!cloudUid) {
+    saveLocal();
+    return { syncedNow: false };
+  }
+
   try {
     const { syncedNow } = await withOfflineGrace(
       updateDoc(doc(db, 'expenses', expenseId), {
@@ -993,10 +1062,7 @@ export async function updateExpense(
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot()
-      .expenses.map((e) => (e.id === expenseId ? { ...e, ...patch } : e))
-      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-    saveOfflineSnapshot({ expenses: cached });
+    saveLocal();
     return { syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `expenses/${expenseId}`);
@@ -1004,12 +1070,18 @@ export async function updateExpense(
 }
 
 export async function deleteExpense(expenseId: string): Promise<void> {
-  requireVerifiedUid();
-  try {
-    await withOfflineGrace(deleteDoc(doc(db, 'expenses', expenseId)));
+  const removeLocal = () => {
     saveOfflineSnapshot({
       expenses: loadOfflineSnapshot().expenses.filter((e) => e.id !== expenseId),
     });
+  };
+  if (!getCurrentCloudUid()) {
+    removeLocal();
+    return;
+  }
+  try {
+    await withOfflineGrace(deleteDoc(doc(db, 'expenses', expenseId)));
+    removeLocal();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `expenses/${expenseId}`);
   }
@@ -1019,6 +1091,7 @@ export async function deleteExpense(expenseId: string): Promise<void> {
 // Partner Personal Drawings CRUD
 // ---------------------------------------------------------------------------
 export async function fetchDrawings(maxDocs = 500): Promise<PartnerDrawing[]> {
+  if (!getCurrentCloudUid()) return loadOfflineSnapshot().drawings;
   try {
     const q = query(collection(db, 'drawings'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -1037,7 +1110,8 @@ export async function createDrawing(
   input: DrawingInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ record: PartnerDrawing; syncedNow: boolean }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${activePartner.partnerId}`;
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
@@ -1059,13 +1133,22 @@ export async function createDrawing(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'drawings', id), payload));
-    const record: PartnerDrawing = { ...payload, createdAt: null, updatedAt: null };
+  const record: PartnerDrawing = { ...payload, createdAt: null, updatedAt: null };
+  const saveLocal = () => {
     const cached = [record, ...loadOfflineSnapshot().drawings.filter((d) => d.id !== id)].sort(
       (a, b) => b.dateKey.localeCompare(a.dateKey),
     );
     saveOfflineSnapshot({ drawings: cached });
+  };
+
+  if (!cloudUid) {
+    saveLocal();
+    return { record, syncedNow: false };
+  }
+
+  try {
+    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'drawings', id), payload));
+    saveLocal();
     return { record, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `drawings/${id}`);
@@ -1073,12 +1156,18 @@ export async function createDrawing(
 }
 
 export async function deleteDrawing(drawingId: string): Promise<void> {
-  requireVerifiedUid();
-  try {
-    await withOfflineGrace(deleteDoc(doc(db, 'drawings', drawingId)));
+  const removeLocal = () => {
     saveOfflineSnapshot({
       drawings: loadOfflineSnapshot().drawings.filter((d) => d.id !== drawingId),
     });
+  };
+  if (!getCurrentCloudUid()) {
+    removeLocal();
+    return;
+  }
+  try {
+    await withOfflineGrace(deleteDoc(doc(db, 'drawings', drawingId)));
+    removeLocal();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `drawings/${drawingId}`);
   }
@@ -1155,6 +1244,7 @@ function generateOrderNumber(dateKey: string, existingOrdersForDate: PosOrder[])
 }
 
 export async function fetchOrders(maxDocs = 1000): Promise<PosOrder[]> {
+  if (!getCurrentCloudUid()) return loadOfflineSnapshot().orders;
   try {
     const q = query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
@@ -1181,7 +1271,8 @@ export async function createPosOrder(params: {
   items: SaleLineItem[];
   syncedNow: boolean;
 }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${params.activePartner.partnerId}`;
   const { input, activePartner, existingSummary, existingItems, existingOrdersForDate } = params;
 
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
@@ -1312,6 +1403,34 @@ export async function createPosOrder(params: {
   const cleanNotes = clampString(existingSummary?.notes || '', SCHEMA_BOUNDS.maxNotes);
   const summaryRef = doc(db, 'dailySales', input.dateKey);
 
+  const order: PosOrder = { ...orderPayload, createdAt: null, updatedAt: null };
+  const summary: DailySale = {
+    dateKey: input.dateKey,
+    totalRevenue: metrics.totalRevenue,
+    totalItems: metrics.totalItems,
+    productCount: metrics.productCount,
+    morningRevenue: metrics.morningRevenue,
+    morningItems: metrics.morningItems,
+    afternoonRevenue: metrics.afternoonRevenue,
+    afternoonItems: metrics.afternoonItems,
+    bestSellerName: metrics.bestSellerName,
+    bestSellerQty: metrics.bestSellerQty,
+    notes: cleanNotes,
+    entriesCount: nextEntriesCount,
+    updatedByPartnerId: activePartner.partnerId,
+    updatedByName: activePartner.displayName,
+    createdBy: existingSummary?.createdBy || uid,
+    updatedBy: uid,
+    createdAt: existingSummary?.createdAt || null,
+    updatedAt: null,
+  };
+
+  if (!cloudUid) {
+    upsertCachedOrder(order);
+    upsertCachedDailySale(summary, nextItems);
+    return { order, summary, items: nextItems, syncedNow: false };
+  }
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'orders', orderId), orderPayload);
@@ -1378,29 +1497,6 @@ export async function createPosOrder(params: {
     }
 
     const { syncedNow } = await withOfflineGrace(batch.commit());
-
-    const order: PosOrder = { ...orderPayload, createdAt: null, updatedAt: null };
-    const summary: DailySale = {
-      dateKey: input.dateKey,
-      totalRevenue: metrics.totalRevenue,
-      totalItems: metrics.totalItems,
-      productCount: metrics.productCount,
-      morningRevenue: metrics.morningRevenue,
-      morningItems: metrics.morningItems,
-      afternoonRevenue: metrics.afternoonRevenue,
-      afternoonItems: metrics.afternoonItems,
-      bestSellerName: metrics.bestSellerName,
-      bestSellerQty: metrics.bestSellerQty,
-      notes: cleanNotes,
-      entriesCount: nextEntriesCount,
-      updatedByPartnerId: activePartner.partnerId,
-      updatedByName: activePartner.displayName,
-      createdBy: existingSummary?.createdBy || uid,
-      updatedBy: uid,
-      createdAt: existingSummary?.createdAt || null,
-      updatedAt: null,
-    };
-
     upsertCachedOrder(order);
     upsertCachedDailySale(summary, nextItems);
 
@@ -1419,7 +1515,8 @@ export async function deletePosOrder(params: {
   items: SaleLineItem[];
   syncedNow: boolean;
 }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || 'local-partner';
   const { order, existingSummary, existingItems } = params;
   const shift: SaleShift = order.shift === 'afternoon' ? 'afternoon' : 'morning';
   const orderItems = getOrderItems(order);
@@ -1458,6 +1555,31 @@ export async function deletePosOrder(params: {
       nextItems[matchIdx] = updatedItemDoc;
       ops.push({ productId: ordItem.productId, action: 'update', doc: updatedItemDoc, legacyDocToDelete: legacyToDelete });
     }
+  }
+
+  if (!cloudUid) {
+    let nextSummary: DailySale | null = null;
+    if (existingSummary) {
+      if (nextItems.length === 0) {
+        nextSummary = null;
+      } else {
+        const metrics = computeSummaryMetrics(nextItems);
+        const nextEntriesCount = Math.min(10000, Math.max(1, existingSummary.entriesCount));
+        nextSummary = {
+          ...existingSummary,
+          ...metrics,
+          entriesCount: nextEntriesCount,
+          updatedBy: uid,
+        };
+      }
+    }
+    removeCachedOrder(order.id);
+    if (nextSummary) {
+      upsertCachedDailySale(nextSummary, nextItems);
+    } else if (existingSummary) {
+      removeCachedDailySale(order.dateKey);
+    }
+    return { summary: nextSummary, items: nextItems, syncedNow: false };
   }
 
   const summaryRef = doc(db, 'dailySales', order.dateKey);
@@ -1542,6 +1664,7 @@ export async function deletePosOrder(params: {
 // Super Admin Approval Requests Queue (/securityRequests/{requestId})
 // ---------------------------------------------------------------------------
 export async function fetchApprovalRequests(maxDocs = 200): Promise<ApprovalRequest[]> {
+  if (!getCurrentCloudUid()) return loadOfflineSnapshot().approvalRequests;
   try {
     const q = query(
       collection(db, 'securityRequests'),
@@ -1569,7 +1692,8 @@ export async function createApprovalRequest(params: {
   newPatternNodes?: number[];
   payload?: Record<string, unknown>;
 }): Promise<{ request: ApprovalRequest; syncedNow: boolean }> {
-  const uid = requireVerifiedUid();
+  const cloudUid = getCurrentCloudUid();
+  const uid = cloudUid || `local-${params.requestedBy.partnerId}`;
   const id = makeShortId('req');
   const createdAtMs = Date.now();
 
@@ -1624,13 +1748,22 @@ export async function createApprovalRequest(params: {
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'securityRequests', id), payload));
-    const request: ApprovalRequest = { ...payload, createdAt: null, updatedAt: null };
+  const request: ApprovalRequest = { ...payload, createdAt: null, updatedAt: null };
+  const saveLocal = () => {
     const cached = [request, ...loadOfflineSnapshot().approvalRequests.filter((r) => r.id !== id)].sort(
       (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
     );
     saveOfflineSnapshot({ approvalRequests: cached });
+  };
+
+  if (!cloudUid) {
+    saveLocal();
+    return { request, syncedNow: false };
+  }
+
+  try {
+    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'securityRequests', id), payload));
+    saveLocal();
     return { request, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `securityRequests/${id}`);

@@ -60,6 +60,14 @@ service cloud.firestore {
       return isBootstrappedOwner();
     }
 
+    function isPartnerDevice() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isOperationalUser() {
+      return isOwnerAdmin() || isPartnerDevice();
+    }
+
     // ------------------------------------------------------------------
     // Entity Validation Blueprints (synced with firebase-blueprint.json)
     // ------------------------------------------------------------------
@@ -399,13 +407,13 @@ service cloud.firestore {
     // /partners/{partnerId}
     // ------------------------------------------------------------------
     match /partners/{partnerId} {
-      allow get: if isValidProductId(partnerId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(partnerId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(partnerId)
         && isValidPartnerProfile(incoming())
         && incoming().partnerId == partnerId
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOwnerAdmin();
       allow update: if isValidProductId(partnerId)
         && isValidPartnerProfile(incoming())
         && incoming().partnerId == existing().partnerId
@@ -416,7 +424,7 @@ service cloud.firestore {
           'patternSalt', 'patternHash', 'hasPattern', 'isActive',
           'updatedBy', 'updatedAt'
         ])
-        && isAdmin();
+        && isOwnerAdmin();
       allow delete: if false;
     }
 
@@ -424,19 +432,19 @@ service cloud.firestore {
     // /settings/{settingId}
     // ------------------------------------------------------------------
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && settingId == 'shop' && isAdmin();
+      allow get: if isValidId(settingId) && settingId == 'shop' && isOperationalUser();
       allow list: if false;
       allow create: if isValidId(settingId)
         && settingId == 'shop'
         && isValidShopSettings(incoming())
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOwnerAdmin();
       allow update: if isValidId(settingId)
         && settingId == 'shop'
         && isValidShopSettings(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'menuSeeded', 'partnersSeeded', 'partnerDefaultPinsV2', 'updatedBy', 'updatedAt'])
-        && isAdmin();
+        && isOwnerAdmin();
       allow delete: if false;
     }
 
@@ -444,15 +452,15 @@ service cloud.firestore {
     // /products/{productId}
     // ------------------------------------------------------------------
     match /products/{productId} {
-      allow get: if isValidProductId(productId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(productId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(productId)
         && isValidProduct(incoming())
         && incoming().id == productId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOwnerAdmin();
       allow update: if isValidProductId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
@@ -462,23 +470,23 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder', 'updatedBy', 'updatedAt'
         ])
-        && isAdmin();
-      allow delete: if isValidProductId(productId) && isAdmin();
+        && isOwnerAdmin();
+      allow delete: if isValidProductId(productId) && isOwnerAdmin();
     }
 
     // ------------------------------------------------------------------
     // /dailySales/{dateKey}
     // ------------------------------------------------------------------
     match /dailySales/{dateKey} {
-      allow get: if isValidDateKey(dateKey) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidDateKey(dateKey) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidDateKey(dateKey)
         && isValidDailySale(incoming())
         && incoming().dateKey == dateKey
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOperationalUser();
       allow update: if isValidDateKey(dateKey)
         && isValidDailySale(incoming())
         && incoming().dateKey == existing().dateKey
@@ -491,18 +499,18 @@ service cloud.firestore {
           'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
           'updatedByPartnerId', 'updatedByName', 'updatedBy', 'updatedAt'
         ])
-        && isAdmin();
-      allow delete: if isValidDateKey(dateKey) && isAdmin();
+        && isOperationalUser();
+      allow delete: if isValidDateKey(dateKey) && isOperationalUser();
 
       match /items/{itemDocId} {
-        allow get: if isValidDateKey(dateKey) && isValidProductId(itemDocId) && isAdmin();
-        allow list: if isValidDateKey(dateKey) && isAdmin();
+        allow get: if isValidDateKey(dateKey) && isValidProductId(itemDocId) && isOperationalUser();
+        allow list: if isValidDateKey(dateKey) && isOperationalUser();
         allow create: if isValidDateKey(dateKey)
           && isValidProductId(itemDocId)
           && isValidSaleLineItem(incoming())
           && incoming().dateKey == dateKey
           && incoming().updatedAt == request.time
-          && isAdmin()
+          && isOperationalUser()
           && existsAfter(/databases/$(database)/documents/dailySales/$(dateKey));
         allow update: if isValidDateKey(dateKey)
           && isValidProductId(itemDocId)
@@ -513,29 +521,29 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'productName', 'productNameBn', 'shift', 'unitPrice', 'quantity', 'subtotal', 'updatedBy', 'updatedAt'
           ])
-          && isAdmin()
+          && isOperationalUser()
           && existsAfter(/databases/$(database)/documents/dailySales/$(dateKey));
-        allow delete: if isValidDateKey(dateKey) && isValidProductId(itemDocId) && isAdmin();
+        allow delete: if isValidDateKey(dateKey) && isValidProductId(itemDocId) && isOperationalUser();
       }
     }
 
     match /{path=**}/items/{itemId} {
-      allow list: if isAdmin();
+      allow list: if isOperationalUser();
     }
 
     // ------------------------------------------------------------------
     // /expenses/{expenseId} — Daily Business Expenses
     // ------------------------------------------------------------------
     match /expenses/{expenseId} {
-      allow get: if isValidProductId(expenseId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(expenseId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(expenseId)
         && isValidExpense(incoming())
         && incoming().id == expenseId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOperationalUser();
       allow update: if isValidProductId(expenseId)
         && isValidExpense(incoming())
         && incoming().id == existing().id
@@ -546,23 +554,23 @@ service cloud.firestore {
           'dateKey', 'shift', 'category', 'title', 'vendor', 'amount', 'notes',
           'partnerId', 'partnerName', 'updatedBy', 'updatedAt'
         ])
-        && isAdmin();
-      allow delete: if isValidProductId(expenseId) && isAdmin();
+        && isOperationalUser();
+      allow delete: if isValidProductId(expenseId) && isOperationalUser();
     }
 
     // ------------------------------------------------------------------
     // /drawings/{drawingId} — Partner Personal Withdrawals
     // ------------------------------------------------------------------
     match /drawings/{drawingId} {
-      allow get: if isValidProductId(drawingId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(drawingId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(drawingId)
         && isValidDrawing(incoming())
         && incoming().id == drawingId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOperationalUser();
       allow update: if isValidProductId(drawingId)
         && isValidDrawing(incoming())
         && incoming().id == existing().id
@@ -573,33 +581,33 @@ service cloud.firestore {
           'dateKey', 'partnerId', 'partnerName', 'amount', 'reason',
           'recordedByPartnerId', 'recordedByName', 'updatedBy', 'updatedAt'
         ])
-        && isAdmin();
-      allow delete: if isValidProductId(drawingId) && isAdmin();
+        && isOperationalUser();
+      allow delete: if isValidProductId(drawingId) && isOperationalUser();
     }
 
     // ------------------------------------------------------------------
     // /orders/{orderId} — Individual POS Orders & Label Records
     // ------------------------------------------------------------------
     match /orders/{orderId} {
-      allow get: if isValidProductId(orderId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(orderId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(orderId)
         && isValidPosOrder(incoming())
         && incoming().id == orderId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOperationalUser();
       allow update: if false;
-      allow delete: if isValidProductId(orderId) && isAdmin();
+      allow delete: if isValidProductId(orderId) && isOperationalUser();
     }
 
     // ------------------------------------------------------------------
     // /securityRequests/{requestId} — Partner Approval Requests Queue
     // ------------------------------------------------------------------
     match /securityRequests/{requestId} {
-      allow get: if isValidProductId(requestId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidProductId(requestId) && isOperationalUser();
+      allow list: if isOperationalUser();
       allow create: if isValidProductId(requestId)
         && isValidApprovalRequest(incoming())
         && incoming().id == requestId
@@ -607,7 +615,7 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && isOperationalUser();
       allow update: if isValidProductId(requestId)
         && isValidApprovalRequest(incoming())
         && incoming().id == existing().id

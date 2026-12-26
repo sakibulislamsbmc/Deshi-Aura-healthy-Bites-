@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   Grid3x3,
@@ -20,6 +23,7 @@ import {
   type PartnerProfile,
 } from '@/src/types';
 import { formatPatternSecret, verifySecret } from '@/src/lib/crypto';
+import { FIREBASE_AUTH_SETTINGS_URL } from '@/src/lib/firebase';
 import { useTranslations } from '@/src/lib/i18n';
 import { PatternLock } from './PatternLock';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -90,6 +94,7 @@ export function PartnerLoginGate({
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [patternStatus, setPatternStatus] = useState<'idle' | 'error' | 'success'>('idle');
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [throttleMap, setThrottleMap] = useState<Record<string, ThrottleRecord>>(() =>
     typeof window !== 'undefined' ? loadThrottleMap() : {},
   );
@@ -102,9 +107,13 @@ export function PartnerLoginGate({
 
   useEffect(() => {
     if (!selectedId && activePartners.length > 0) {
-      setSelectedId(activePartners[0].partnerId);
+      const defaultProfile = isGoogleSuperAdminVerified
+        ? activePartners.find((p) => isSuperAdminPartner(p)) || activePartners[0]
+        : activePartners.find((p) => !getPartnerAuthMethods(p).includes('google')) ||
+          activePartners[0];
+      setSelectedId(defaultProfile.partnerId);
     }
-  }, [activePartners, selectedId]);
+  }, [activePartners, selectedId, isGoogleSuperAdminVerified]);
 
   // Tick timer whenever any partner has an active cooldown
   useEffect(() => {
@@ -472,11 +481,53 @@ export function PartnerLoginGate({
                             : 'Sakibul Islam Sabbir signs in exclusively with the verified Super Admin Google account.'}
                         </p>
 
-                        {googleError && (
+                        {googleError === 'auth/unauthorized-domain' ? (
+                          <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 space-y-2.5 text-xs text-amber-950">
+                            <p className="font-semibold">
+                              {lang === 'bn'
+                                ? 'এই ডোমেইনটি Firebase-এ অনুমোদিত নয় (auth/unauthorized-domain)'
+                                : 'Domain not authorized in Firebase (auth/unauthorized-domain)'}
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded-lg bg-white/90 border border-amber-200 font-mono text-[11px] text-[#143D2B]">
+                                {typeof window !== 'undefined' ? window.location.hostname : ''}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(window.location.hostname);
+                                    setCopiedDomain(true);
+                                    window.setTimeout(() => setCopiedDomain(false), 2000);
+                                  } catch {
+                                    // ignore clipboard errors
+                                  }
+                                }}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-[#143D2B] text-white font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                {copiedDomain ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                                <span>{copiedDomain ? (lang === 'bn' ? 'কপি হয়েছে' : 'Copied') : (lang === 'bn' ? 'কপি' : 'Copy')}</span>
+                              </button>
+                            </div>
+                            <a
+                              href={FIREBASE_AUTH_SETTINGS_URL}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[#143D2B] underline font-semibold"
+                            >
+                              <span>
+                                {lang === 'bn'
+                                  ? 'Firebase Console → Authentication → Settings খুলুন'
+                                  : 'Open Firebase Console → Authentication → Settings'}
+                              </span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        ) : googleError ? (
                           <p className="text-xs font-medium text-red-700 bg-red-50/80 border border-red-200 rounded-xl px-3 py-2">
                             {googleError}
                           </p>
-                        )}
+                        ) : null}
 
                         <button
                           type="button"
