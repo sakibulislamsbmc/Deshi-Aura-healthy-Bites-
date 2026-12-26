@@ -12,6 +12,7 @@ import {
   Sunset,
   Trash2,
   TrendingUp,
+  UserCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -726,7 +727,12 @@ export function ExpensesView({
                             {formatDateDisplay(exp.dateKey)}
                           </span>
                           {exp.vendor && <span>· {exp.vendor}</span>}
-                          <span>· {exp.partnerName}</span>
+                          {(exp.createdByName || exp.partnerName) && (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#143D2B]/85">
+                              · <UserCheck className="w-3 h-3 shrink-0" />
+                              {t.addedBy}: {exp.createdByName || exp.partnerName}
+                            </span>
+                          )}
                         </p>
                         {exp.notes && <p className="text-xs text-[#6B7E74]">{exp.notes}</p>}
                       </div>
@@ -898,7 +904,12 @@ export function ExpensesView({
                         <p className="text-xs text-[#52645A] flex flex-wrap items-center gap-x-2">
                           <span className="font-mono tabular-nums">{formatDateDisplay(d.dateKey)}</span>
                           {d.reason && <span>· {d.reason}</span>}
-                          <span>· {t.recordedBy}: {d.recordedByName}</span>
+                          {(d.createdByName || d.recordedByName) && (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#143D2B]/85">
+                              · <UserCheck className="w-3 h-3 shrink-0" />
+                              {t.addedBy}: {d.createdByName || d.recordedByName}
+                            </span>
+                          )}
                         </p>
                       </div>
 

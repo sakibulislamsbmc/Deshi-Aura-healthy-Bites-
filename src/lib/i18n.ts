@@ -251,6 +251,11 @@ export const TRANSLATIONS = {
     superAdminGoogleTitle: 'Super Admin Google Account',
     superAdminGoogleDesc: 'Only Sakibul Islam Sabbir can sign in with Google. Partners log in exclusively with Password/PIN or Pattern Lock.',
     // General
+    addedBy: 'Added by',
+    updatedByLabel: 'Updated by',
+    liveActivityTitle: 'Recent Activity (Live)',
+    noActivityYet: 'No orders or expenses recorded yet.',
+    liveSyncedLabel: 'Live Sync',
     language: 'Language',
     currencyNote: 'Currency: BDT (৳) · Timezone: Asia/Dhaka',
     errorGeneric: 'Something went wrong. Please try again.',
@@ -505,6 +510,11 @@ export const TRANSLATIONS = {
     superAdminGoogleTitle: 'সুপার অ্যাডমিন Google অ্যাকাউন্ট',
     superAdminGoogleDesc: 'শুধুমাত্র সাকিবুল ইসলাম সাব্বির Google দিয়ে সাইন ইন করবেন। অন্য পার্টনাররা শুধুমাত্র পাসওয়ার্ড/পিন বা প্যাটার্ন লক ব্যবহার করবেন।',
     // General
+    addedBy: 'যোগ করেছেন',
+    updatedByLabel: 'আপডেট করেছেন',
+    liveActivityTitle: 'সাম্প্রতিক এন্ট্রি (লাইভ)',
+    noActivityYet: 'এখনো কোনো অর্ডার বা খরচ যোগ করা হয়নি।',
+    liveSyncedLabel: 'লাইভ সিঙ্ক',
     language: 'ভাষা',
     currencyNote: 'মুদ্রা: টাকা (৳) · সময় অঞ্চল: Asia/Dhaka',
     errorGeneric: 'কিছু সমস্যা হয়েছে। আবার চেষ্টা করুন।',

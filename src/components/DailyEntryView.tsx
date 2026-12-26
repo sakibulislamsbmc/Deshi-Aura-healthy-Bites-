@@ -22,6 +22,7 @@ import {
   Sunset,
   Trash2,
   User,
+  UserCheck,
 } from 'lucide-react';
 import {
   PAYMENT_METHODS,
@@ -50,8 +51,8 @@ import {
 import {
   createPosOrder,
   deletePosOrder,
-  fetchDailySaleByDate,
   saveDailySale,
+  subscribeToDailySaleByDate,
 } from '@/src/lib/salesService';
 import { extractFriendlyErrorMessage } from '@/src/lib/firebase';
 import {
@@ -153,33 +154,41 @@ export function DailyEntryView({
     [activeProducts, selectedProductId],
   );
 
-  // Load existing record whenever selectedDate or product catalog changes
+  // Live-subscribe to existing daily record whenever selectedDate changes
   useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoadingDate(true);
-      try {
-        const { summary, items } = await fetchDailySaleByDate(selectedDate);
-        if (cancelled) return;
+    setLoadingDate(true);
+    let firstSnap = true;
+    const unsub = subscribeToDailySaleByDate(
+      selectedDate,
+      ({ summary, items }) => {
         setExistingSummary(summary);
         setExistingItems(items);
-        setNotes(summary?.notes || '');
-        setMode('replace');
-        buildRows('replace', activeShift, products, items);
-      } catch (err) {
-        if (!cancelled) {
-          onNotify('error', extractFriendlyErrorMessage(err, t.errorLoad));
+        if (firstSnap) {
+          setNotes(summary?.notes || '');
+          setMode('replace');
+          buildRows('replace', activeShift, products, items);
+          setLoadingDate(false);
+          firstSnap = false;
         }
-      } finally {
-        if (!cancelled) setLoadingDate(false);
-      }
-    }
-    load();
+      },
+      (err) => {
+        setLoadingDate(false);
+        onNotify('error', extractFriendlyErrorMessage(err, t.errorLoad));
+      },
+    );
     return () => {
-      cancelled = true;
+      unsub();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate, products]);
+  }, [selectedDate]);
+
+  // Keep bulk sheet product catalog synced when products load/change
+  useEffect(() => {
+    if (subView === 'pos') {
+      buildRows('replace', activeShift, products, existingItems);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products]);
 
   function handleSelectProduct(productId: string) {
     setSelectedProductId(productId);
@@ -577,6 +586,7 @@ export function DailyEntryView({
         order: deleteTarget,
         existingSummary,
         existingItems,
+        activePartner,
       });
       const removedId = deleteTarget.id;
       const dateKey = deleteTarget.dateKey;
@@ -1386,6 +1396,15 @@ export function DailyEntryView({
                                 </>
                               )}
                             </div>
+
+                            {(ord.createdByName || ord.partnerName) && (
+                              <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[#143D2B]/85">
+                                <UserCheck className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {t.addedBy}: {ord.createdByName || ord.partnerName}
+                                </span>
+                              </p>
+                            )}
                           </div>
 
                           <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-0.5">

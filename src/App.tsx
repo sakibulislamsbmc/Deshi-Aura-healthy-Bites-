@@ -6,8 +6,10 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
   ClipboardPlus,
+  ExternalLink,
   History,
   LayoutDashboard,
   Loader2,
@@ -15,6 +17,7 @@ import {
   LogOut,
   MoreHorizontal,
   Receipt,
+  RefreshCw,
   Users,
   UtensilsCrossed,
   X,
@@ -35,27 +38,28 @@ import {
   type SaleLineItem,
 } from '@/src/types';
 import {
+  FIREBASE_AUTH_PROVIDERS_URL,
   auth,
   ensurePartnerCloudSession,
   extractFriendlyErrorMessage,
   googleProvider,
   testConnection,
+  type PartnerCloudSessionResult,
 } from '@/src/lib/firebase';
 import {
   checkIsAuthorizedAdmin,
   ensureInitialWorkspaceSeeded,
-  fetchApprovalRequests,
-  fetchDailySales,
-  fetchDrawings,
-  fetchExpenses,
-  fetchLineItemsInRange,
-  fetchOrders,
-  fetchPartners,
-  fetchProducts,
   getDefaultSeedPartners,
-  getDefaultSeedProducts,
+  subscribeToApprovalRequests,
+  subscribeToDailySales,
+  subscribeToDrawings,
+  subscribeToExpenses,
+  subscribeToLineItemsInRange,
+  subscribeToOrders,
+  subscribeToPartners,
+  subscribeToProducts,
 } from '@/src/lib/salesService';
-import { getOfflineAuthHint, loadOfflineSnapshot, setOfflineAuthHint } from '@/src/lib/offlineCache';
+import { getOfflineAuthHint, setOfflineAuthHint } from '@/src/lib/offlineCache';
 import { getDhakaToday, getMonthRange } from '@/src/lib/dates';
 import { useTranslations } from '@/src/lib/i18n';
 import { ErrorBoundary } from '@/src/components/ErrorBoundary';
@@ -109,11 +113,17 @@ function AppShell() {
   const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>([]);
   const [currentMonthItems, setCurrentMonthItems] = useState<SaleLineItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<
+    'connecting' | 'connected' | 'provider_blocked' | 'error' | 'offline'
+  >('connecting');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [retryingCloud, setRetryingCloud] = useState(false);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const attemptedPartnerSessionRef = useRef(false);
   const explicitDisconnectRef = useRef(false);
+  const seededOwnerUidRef = useRef<string | null>(null);
 
   const notify = useCallback((type: 'success' | 'error', text: string) => {
     if (toastTimerRef.current) {
@@ -139,6 +149,64 @@ function AppShell() {
 
   const [offlineBypassEmail, setOfflineBypassEmail] = useState<string | null>(null);
 
+  const applyCloudSessionResult = useCallback(
+    (res: PartnerCloudSessionResult, showToast = false) => {
+      if (res.connected) {
+        setCloudStatus('connected');
+        setCloudError(null);
+      } else if (res.providerBlocked) {
+        setCloudStatus('provider_blocked');
+        const msg =
+          lang === 'bn'
+            ? 'সেন্ট্রাল ডাটাবেস সিঙ্কের জন্য Firebase Console-এ Anonymous Sign-In চালু করুন। চালু না হওয়া পর্যন্ত পার্টনারদের এন্ট্রি সেভ হবে না।'
+            : 'Enable Anonymous Sign-In in Firebase Console so partner devices can sync live with the central database. Entries will not save until enabled.';
+        setCloudError(msg);
+        if (showToast) notify('error', msg);
+      } else if (res.errorCode === 'offline') {
+        setCloudStatus('offline');
+        setCloudError(res.errorMessage);
+      } else {
+        setCloudStatus('error');
+        setCloudError(res.errorMessage || t.errorLoad);
+        if (showToast) notify('error', res.errorMessage || t.errorLoad);
+      }
+    },
+    [lang, notify, t.errorLoad],
+  );
+
+  // Surface any rejected deferred/queued Firestore write immediately as an error toast
+  useEffect(() => {
+    const onWriteError = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      notify('error', extractFriendlyErrorMessage(detail, t.errorGeneric));
+    };
+    window.addEventListener('deshi-aura-write-error', onWriteError);
+    return () => window.removeEventListener('deshi-aura-write-error', onWriteError);
+  }, [notify, t.errorGeneric]);
+
+  // Track online/offline transitions
+  useEffect(() => {
+    const handleOnline = () => {
+      if (!auth.currentUser && !explicitDisconnectRef.current) {
+        ensurePartnerCloudSession()
+          .then((res) => applyCloudSessionResult(res, false))
+          .catch(() => {});
+      } else if (auth.currentUser) {
+        setCloudStatus('connected');
+        setCloudError(null);
+      }
+    };
+    const handleOffline = () => {
+      setCloudStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [applyCloudSessionResult]);
+
   // Validate Firestore connectivity once on boot
   useEffect(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -148,19 +216,13 @@ function AppShell() {
 
   // Subscribe to Firebase Auth state changes (with direct partner login support)
   useEffect(() => {
-    const snap = loadOfflineSnapshot();
-    setPartners(snap.partners.length > 0 ? snap.partners : getDefaultSeedPartners());
-    setProducts(snap.products.length > 0 ? snap.products : getDefaultSeedProducts());
-    if (snap.sales.length > 0) setSales(snap.sales);
-    if (snap.orders.length > 0) setOrders(snap.orders);
-    if (snap.expenses.length > 0) setExpenses(snap.expenses);
-    if (snap.drawings.length > 0) setDrawings(snap.drawings);
-    if (snap.approvalRequests.length > 0) setApprovalRequests(snap.approvalRequests);
+    setPartners(getDefaultSeedPartners());
 
     const offlineHint = getOfflineAuthHint();
     if (typeof navigator !== 'undefined' && !navigator.onLine && offlineHint) {
       setOfflineBypassEmail(offlineHint.email);
       setIsAdmin(true);
+      setCloudStatus('offline');
       setAuthReady(true);
     }
 
@@ -172,6 +234,7 @@ function AppShell() {
         if (typeof navigator !== 'undefined' && !navigator.onLine && hintNow) {
           setOfflineBypassEmail(hintNow.email);
           setIsAdmin(true);
+          setCloudStatus('offline');
           setAuthReady(true);
           return;
         }
@@ -181,15 +244,18 @@ function AppShell() {
         setAuthReady(true);
 
         // On fresh partner phones without a Google session, try a silent anonymous cloud session
-        // so live PIN/pattern hashes and cloud sync work automatically when enabled in Firebase.
+        // so live PIN/pattern hashes and real-time sync work automatically once enabled in Firebase.
         if (!attemptedPartnerSessionRef.current && !explicitDisconnectRef.current) {
           attemptedPartnerSessionRef.current = true;
-          ensurePartnerCloudSession().catch(() => {});
+          const res = await ensurePartnerCloudSession();
+          applyCloudSessionResult(res, false);
         }
         return;
       }
 
       setOfflineBypassEmail(null);
+      setCloudStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected');
+      setCloudError(null);
 
       // Partner device anonymous cloud session — never run admin check or show Google errors
       if (nextUser.isAnonymous) {
@@ -243,106 +309,139 @@ function AppShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadWorkspaceData = useCallback(async () => {
-    setLoadingData(true);
+  const retryCloudConnection = useCallback(async () => {
+    setRetryingCloud(true);
     try {
-      await ensureInitialWorkspaceSeeded();
-      const today = getDhakaToday();
-      const [y, m] = today.split('-').map(Number);
-      const curMonth = getMonthRange(y, m);
-
-      const [
-        loadedPartners,
-        loadedProducts,
-        loadedSales,
-        loadedOrders,
-        loadedExpenses,
-        loadedDrawings,
-        loadedApprovals,
-        loadedMonthItems,
-      ] = await Promise.all([
-        fetchPartners(),
-        fetchProducts(),
-        fetchDailySales(400),
-        fetchOrders(1000),
-        fetchExpenses(1000),
-        fetchDrawings(500),
-        fetchApprovalRequests(200),
-        fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
-      ]);
-
-      setPartners(loadedPartners.length > 0 ? loadedPartners : getDefaultSeedPartners());
-      setProducts(loadedProducts.length > 0 ? loadedProducts : getDefaultSeedProducts());
-      setSales(loadedSales);
-      setOrders(loadedOrders);
-      setExpenses(loadedExpenses);
-      setDrawings(loadedDrawings);
-      setApprovalRequests(loadedApprovals);
-      setCurrentMonthItems(loadedMonthItems);
-    } catch (err) {
-      notify('error', extractFriendlyErrorMessage(err, t.errorLoad));
+      explicitDisconnectRef.current = false;
+      const res = await ensurePartnerCloudSession();
+      applyCloudSessionResult(res, true);
+      if (res.connected) {
+        notify(
+          'success',
+          lang === 'bn'
+            ? 'সেন্ট্রাল ডাটাবেসের সাথে সংযুক্ত হয়েছে!'
+            : 'Connected to central database! Live sync active.',
+        );
+      }
     } finally {
-      setLoadingData(false);
+      setRetryingCloud(false);
     }
-  }, [notify, t.errorLoad]);
+  }, [applyCloudSessionResult, lang, notify]);
 
-  const refreshPartners = useCallback(async () => {
-    const loaded = await fetchPartners();
-    setPartners(loaded);
-  }, []);
-
-  const refreshProducts = useCallback(async () => {
-    const loaded = await fetchProducts();
-    setProducts(loaded);
-  }, []);
-
-  const refreshExpensesAndDrawings = useCallback(async () => {
-    const [loadedExpenses, loadedDrawings] = await Promise.all([
-      fetchExpenses(1000),
-      fetchDrawings(500),
-    ]);
-    setExpenses(loadedExpenses);
-    setDrawings(loadedDrawings);
-  }, []);
-
-  const refreshApprovals = useCallback(async () => {
-    const loaded = await fetchApprovalRequests(200);
-    setApprovalRequests(loaded);
-  }, []);
-
-  const refreshAllMetrics = useCallback(async () => {
-    const today = getDhakaToday();
-    const [y, m] = today.split('-').map(Number);
-    const curMonth = getMonthRange(y, m);
-    const [
-      loadedSales,
-      loadedOrders,
-      loadedExpenses,
-      loadedDrawings,
-      loadedApprovals,
-      loadedMonthItems,
-    ] = await Promise.all([
-      fetchDailySales(400),
-      fetchOrders(1000),
-      fetchExpenses(1000),
-      fetchDrawings(500),
-      fetchApprovalRequests(200),
-      fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
-    ]);
-    setSales(loadedSales);
-    setOrders(loadedOrders);
-    setExpenses(loadedExpenses);
-    setDrawings(loadedDrawings);
-    setApprovalRequests(loadedApprovals);
-    setCurrentMonthItems(loadedMonthItems);
-  }, []);
-
-  // Sync latest partners/products & workspace data whenever a cloud session is active or partner unlocks
+  // Seed initial catalog & 3 partner profiles once when verified Super Admin connects
   useEffect(() => {
-    if (authReady && (user || offlineBypassEmail || activePartner)) {
-      loadWorkspaceData();
-    }
-  }, [authReady, user, offlineBypassEmail, activePartner, loadWorkspaceData]);
+    if (!authReady || !user || user.isAnonymous || !isAdmin) return;
+    if (seededOwnerUidRef.current === user.uid) return;
+    seededOwnerUidRef.current = user.uid;
+    ensureInitialWorkspaceSeeded().catch((err) => {
+      console.error('Initial workspace seed check failed:', err);
+    });
+  }, [authReady, user, isAdmin]);
+
+  // Compute current Dhaka month range for live product-breakdown analytics
+  const todayDhaka = getDhakaToday();
+  const [curYear, curMonth] = todayDhaka.split('-').map(Number);
+  const currentMonthRange = getMonthRange(curYear, curMonth);
+  const currentMonthStart = currentMonthRange.start;
+  const currentMonthEnd = currentMonthRange.end;
+
+  // Single Shared Real-Time Central Database Listeners (all 3 users see exact same live state)
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    setLoadingData(true);
+    const loadedFlags = {
+      products: false,
+      sales: false,
+      orders: false,
+      expenses: false,
+    };
+    const markReady = (key: keyof typeof loadedFlags) => {
+      loadedFlags[key] = true;
+      if (loadedFlags.products && loadedFlags.sales && loadedFlags.orders && loadedFlags.expenses) {
+        setLoadingData(false);
+      }
+    };
+
+    const handleListenerError = (err: unknown) => {
+      const msg = extractFriendlyErrorMessage(err, t.errorLoad);
+      setCloudStatus('error');
+      setCloudError(msg);
+      setLoadingData(false);
+    };
+
+    const unsubs = [
+      subscribeToPartners(
+        (list) => {
+          if (list.length > 0) setPartners(list);
+        },
+        handleListenerError,
+      ),
+      subscribeToProducts(
+        (list) => {
+          setProducts(list);
+          markReady('products');
+        },
+        handleListenerError,
+      ),
+      subscribeToDailySales(
+        (list) => {
+          setSales(list);
+          markReady('sales');
+        },
+        handleListenerError,
+        400,
+      ),
+      subscribeToOrders(
+        (list) => {
+          setOrders(list);
+          markReady('orders');
+        },
+        handleListenerError,
+        1000,
+      ),
+      subscribeToExpenses(
+        (list) => {
+          setExpenses(list);
+          markReady('expenses');
+        },
+        handleListenerError,
+        1000,
+      ),
+      subscribeToDrawings(
+        (list) => setDrawings(list),
+        handleListenerError,
+        500,
+      ),
+      subscribeToApprovalRequests(
+        (list) => setApprovalRequests(list),
+        handleListenerError,
+        200,
+      ),
+      subscribeToLineItemsInRange(
+        currentMonthStart,
+        currentMonthEnd,
+        (items) => setCurrentMonthItems(items),
+        handleListenerError,
+        1500,
+      ),
+    ];
+
+    const fallbackTimer = window.setTimeout(() => setLoadingData(false), 3500);
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      for (const unsub of unsubs) unsub();
+    };
+  }, [authReady, user, currentMonthStart, currentMonthEnd, t.errorLoad]);
+
+  // Real-time listeners already keep state continuously fresh; keep no-op callbacks for child props
+  const noopAsync = useCallback(async () => {}, []);
+  const refreshPartners = noopAsync;
+  const refreshProducts = noopAsync;
+  const refreshExpensesAndDrawings = noopAsync;
+  const refreshApprovals = noopAsync;
+  const refreshAllMetrics = noopAsync;
 
   async function handleSignIn() {
     setAuthBusy(true);
@@ -363,6 +462,7 @@ function AppShell() {
   async function handleSignOut() {
     try {
       explicitDisconnectRef.current = true;
+      seededOwnerUidRef.current = null;
       setOfflineAuthHint(null);
       setOfflineBypassEmail(null);
       setIsAdmin(false);
@@ -376,7 +476,7 @@ function AppShell() {
       setApprovalRequests([]);
       setCurrentMonthItems([]);
       setPartners(getDefaultSeedPartners());
-      setProducts(getDefaultSeedProducts());
+      setProducts([]);
       await signOut(auth);
       setView('dashboard');
     } catch (err) {
@@ -400,12 +500,10 @@ function AppShell() {
           ? signOut(auth).then(() => ensurePartnerCloudSession())
           : ensurePartnerCloudSession();
         switchPromise
-          .then(({ connected }) => {
-            if (connected) {
-              loadWorkspaceData().catch(() => {});
-            }
-          })
-          .catch(() => {});
+          .then((res) => applyCloudSessionResult(res, true))
+          .catch((err) => {
+            notify('error', extractFriendlyErrorMessage(err, t.errorLoad));
+          });
       }
     }
   }
@@ -419,9 +517,6 @@ function AppShell() {
   function handleNavigate(nextView: AppView) {
     setView(nextView);
     setMoreOpen(false);
-    if (nextView === 'dashboard' || nextView === 'history' || nextView === 'reports') {
-      refreshAllMetrics().catch(() => {});
-    }
     window.scrollTo({ top: 0 });
   }
 
@@ -651,11 +746,58 @@ function AppShell() {
 
       {/* Main Content Area */}
       <main className="flex-1 lg:pl-64 pb-24 lg:pb-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 lg:py-7">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 lg:py-7 space-y-5">
+          {(cloudStatus === 'provider_blocked' || cloudStatus === 'error') && (
+            <section
+              role="alert"
+              className="rounded-3xl border border-red-200 bg-red-50/95 backdrop-blur-md p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm"
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-red-900">
+                    {lang === 'bn'
+                      ? 'সেন্ট্রাল ডাটাবেস সংযোগ বিচ্ছিন্ন — এন্ট্রি সেভ হবে না'
+                      : 'Central Database Disconnected — Entries Will Not Save'}
+                  </p>
+                  <p className="text-xs text-red-800 leading-relaxed max-w-2xl">
+                    {cloudError ||
+                      (lang === 'bn'
+                        ? 'সব ৩ জন ব্যবহারকারীর লাইভ সিঙ্ক চালু রাখতে Firebase Console-এ Anonymous Sign-In চালু করুন।'
+                        : 'Enable Anonymous Sign-In in Firebase Console so partner devices sync live with the central database.')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {cloudStatus === 'provider_blocked' && (
+                  <a
+                    href={FIREBASE_AUTH_PROVIDERS_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white border border-red-200 text-xs font-semibold text-red-900 hover:bg-red-100/60 inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'Firebase চালু করুন' : 'Open Firebase Console'}</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  disabled={retryingCloud}
+                  onClick={retryCloudConnection}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${retryingCloud ? 'animate-spin' : ''}`} />
+                  <span>{lang === 'bn' ? 'পুনরায় চেষ্টা' : 'Retry Sync'}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {view === 'dashboard' && (
             <DashboardView
               lang={lang}
               sales={sales}
+              orders={orders}
               expenses={expenses}
               drawings={drawings}
               currentMonthItems={currentMonthItems}
@@ -726,6 +868,7 @@ function AppShell() {
             <HistoryView
               lang={lang}
               isOwner={isOwner}
+              activePartner={activePartner}
               sales={sales}
               orders={orders}
               expenses={expenses}

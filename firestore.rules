@@ -68,6 +68,10 @@ service cloud.firestore {
       return isOwnerAdmin() || isPartnerDevice();
     }
 
+    function isValidCreatorRole(role) {
+      return role == 'super_admin' || role == 'partner';
+    }
+
     // ------------------------------------------------------------------
     // Entity Validation Blueprints (synced with firebase-blueprint.json)
     // ------------------------------------------------------------------
@@ -131,7 +135,12 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'name', 'category', 'price', 'isActive', 'sortOrder', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder',
+          'createdBy', 'createdByName', 'createdByRole',
+          'updatedBy', 'updatedByName', 'updatedByRole',
+          'createdAt', 'updatedAt'
+        ])
         && isValidProductId(data.id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('nameBn' in data) || (data.nameBn is string && data.nameBn.size() <= 100))
@@ -140,7 +149,11 @@ service cloud.firestore {
         && data.isActive is bool
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
         && isValidId(data.createdBy)
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('createdByRole' in data) || isValidCreatorRole(data.createdByRole))
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+        && (!('updatedByRole' in data) || isValidCreatorRole(data.updatedByRole))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -155,8 +168,8 @@ service cloud.firestore {
           'dateKey', 'totalRevenue', 'totalItems', 'productCount',
           'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
           'morningRevenue', 'morningItems', 'afternoonRevenue', 'afternoonItems',
-          'updatedByPartnerId', 'updatedByName',
-          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          'updatedByPartnerId', 'updatedByName', 'updatedByRole',
+          'createdBy', 'createdByName', 'createdByRole', 'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isValidDateKey(data.dateKey)
         && data.totalRevenue is number && data.totalRevenue >= 0 && data.totalRevenue <= 100000000
@@ -172,7 +185,10 @@ service cloud.firestore {
         && (!('afternoonItems' in data) || (data.afternoonItems is number && data.afternoonItems >= 0 && data.afternoonItems <= 1000000))
         && (!('updatedByPartnerId' in data) || (data.updatedByPartnerId is string && data.updatedByPartnerId.size() <= 64))
         && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+        && (!('updatedByRole' in data) || isValidCreatorRole(data.updatedByRole))
         && isValidId(data.createdBy)
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('createdByRole' in data) || isValidCreatorRole(data.createdByRole))
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -189,7 +205,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'dateKey', 'productId', 'productName', 'productNameBn',
-          'shift', 'unitPrice', 'quantity', 'subtotal', 'updatedBy', 'updatedAt'
+          'shift', 'unitPrice', 'quantity', 'subtotal',
+          'updatedBy', 'updatedByName', 'updatedByRole', 'updatedAt'
         ])
         && isValidDateKey(data.dateKey)
         && isValidProductId(data.productId)
@@ -201,6 +218,8 @@ service cloud.firestore {
         && data.subtotal is number && data.subtotal >= 0
         && math.abs(data.subtotal - (data.unitPrice * data.quantity)) < 0.01
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+        && (!('updatedByRole' in data) || isValidCreatorRole(data.updatedByRole))
         && data.updatedAt is timestamp;
     }
 
@@ -218,7 +237,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'dateKey', 'shift', 'category', 'title', 'vendor', 'amount', 'notes',
-          'partnerId', 'partnerName', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          'partnerId', 'partnerName',
+          'createdBy', 'createdByName', 'createdByRole',
+          'updatedBy', 'updatedByName', 'updatedByRole',
+          'createdAt', 'updatedAt'
         ])
         && isValidProductId(data.id)
         && isValidDateKey(data.dateKey)
@@ -231,7 +253,11 @@ service cloud.firestore {
         && isValidProductId(data.partnerId)
         && data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 100
         && isValidId(data.createdBy)
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('createdByRole' in data) || isValidCreatorRole(data.createdByRole))
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+        && (!('updatedByRole' in data) || isValidCreatorRole(data.updatedByRole))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -243,7 +269,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'dateKey', 'partnerId', 'partnerName', 'amount', 'reason',
-          'recordedByPartnerId', 'recordedByName', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          'recordedByPartnerId', 'recordedByName',
+          'createdBy', 'createdByName', 'createdByRole', 'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isValidProductId(data.id)
         && isValidDateKey(data.dateKey)
@@ -254,6 +281,8 @@ service cloud.firestore {
         && isValidProductId(data.recordedByPartnerId)
         && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 100
         && isValidId(data.createdBy)
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('createdByRole' in data) || isValidCreatorRole(data.createdByRole))
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -279,7 +308,8 @@ service cloud.firestore {
           'id', 'orderNumber', 'dateKey', 'shift', 'productId', 'productName',
           'productNameBn', 'unitPrice', 'quantity', 'totalQty', 'items', 'subtotal', 'channel',
           'paymentMethod', 'customerName', 'customerDetails', 'notes',
-          'partnerId', 'partnerName', 'createdAtMs', 'createdBy', 'updatedBy',
+          'partnerId', 'partnerName', 'createdAtMs',
+          'createdBy', 'createdByName', 'createdByRole', 'updatedBy',
           'createdAt', 'updatedAt'
         ])
         && isValidProductId(data.id)
@@ -307,6 +337,8 @@ service cloud.firestore {
         && data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 100
         && data.createdAtMs is number && data.createdAtMs > 0
         && isValidId(data.createdBy)
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('createdByRole' in data) || isValidCreatorRole(data.createdByRole))
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -449,7 +481,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // /products/{productId}
+    // /products/{productId} — Shared Menu Catalog (All 3 users sync live)
     // ------------------------------------------------------------------
     match /products/{productId} {
       allow get: if isValidProductId(productId) && isOperationalUser();
@@ -460,7 +492,7 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isOwnerAdmin();
+        && isOperationalUser();
       allow update: if isValidProductId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
@@ -468,10 +500,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder', 'updatedBy', 'updatedAt'
+          'name', 'nameBn', 'category', 'price', 'isActive', 'sortOrder',
+          'updatedBy', 'updatedByName', 'updatedByRole', 'updatedAt'
         ])
-        && isOwnerAdmin();
-      allow delete: if isValidProductId(productId) && isOwnerAdmin();
+        && isOperationalUser();
+      allow delete: if isValidProductId(productId) && isOperationalUser();
     }
 
     // ------------------------------------------------------------------
@@ -497,7 +530,7 @@ service cloud.firestore {
           'totalRevenue', 'totalItems', 'productCount',
           'morningRevenue', 'morningItems', 'afternoonRevenue', 'afternoonItems',
           'bestSellerName', 'bestSellerQty', 'notes', 'entriesCount',
-          'updatedByPartnerId', 'updatedByName', 'updatedBy', 'updatedAt'
+          'updatedByPartnerId', 'updatedByName', 'updatedByRole', 'updatedBy', 'updatedAt'
         ])
         && isOperationalUser();
       allow delete: if isValidDateKey(dateKey) && isOperationalUser();
@@ -519,7 +552,8 @@ service cloud.firestore {
           && incoming().productId == existing().productId
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'productName', 'productNameBn', 'shift', 'unitPrice', 'quantity', 'subtotal', 'updatedBy', 'updatedAt'
+            'productName', 'productNameBn', 'shift', 'unitPrice', 'quantity', 'subtotal',
+            'updatedBy', 'updatedByName', 'updatedByRole', 'updatedAt'
           ])
           && isOperationalUser()
           && existsAfter(/databases/$(database)/documents/dailySales/$(dateKey));
@@ -552,7 +586,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'dateKey', 'shift', 'category', 'title', 'vendor', 'amount', 'notes',
-          'partnerId', 'partnerName', 'updatedBy', 'updatedAt'
+          'partnerId', 'partnerName', 'updatedBy', 'updatedByName', 'updatedByRole', 'updatedAt'
         ])
         && isOperationalUser();
       allow delete: if isValidProductId(expenseId) && isOperationalUser();

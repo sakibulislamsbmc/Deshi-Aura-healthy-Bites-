@@ -8,7 +8,7 @@ import {
   X,
   Loader2,
   UtensilsCrossed,
-  Info,
+  UserCheck,
 } from 'lucide-react';
 import {
   INITIAL_HEALTHY_BITES_MENU,
@@ -21,7 +21,6 @@ import {
 } from '@/src/types';
 import { formatBDT } from '@/src/lib/dates';
 import {
-  createApprovalRequest,
   createProduct,
   deleteProduct,
   seedDefaultMenuItems,
@@ -60,7 +59,6 @@ export function ProductsView({
   products,
   loading,
   onRefresh,
-  onRefreshApprovals,
   onNotify,
 }: ProductsViewProps) {
   const t = useTranslations(lang);
@@ -128,31 +126,10 @@ export function ProductsView({
     if (!form.name.trim()) return;
     setSaving(true);
     try {
-      if (!isOwner) {
-        await createApprovalRequest({
-          type: editing ? 'product_update' : 'product_create',
-          targetPartnerId: '',
-          targetPartnerName: '',
-          targetProductId: editing?.id || '',
-          requestedBy: activePartner,
-          summaryEn: editing
-            ? `Update product "${form.name.trim()}" (৳${form.price})`
-            : `Add product "${form.name.trim()}" (৳${form.price})`,
-          summaryBn: editing
-            ? `পণ্য সম্পাদনা: "${form.nameBn.trim() || form.name.trim()}" (৳${form.price})`
-            : `নতুন পণ্য যোগ: "${form.nameBn.trim() || form.name.trim()}" (৳${form.price})`,
-          payload: { ...form },
-        });
-        await onRefreshApprovals();
-        setModalOpen(false);
-        onNotify('success', t.approvalSentNotice);
-        return;
-      }
-
       if (editing) {
-        await updateProduct(editing.id, form);
+        await updateProduct(editing.id, form, activePartner);
       } else {
-        await createProduct(form);
+        await createProduct(form, activePartner);
       }
       await onRefresh();
       setModalOpen(false);
@@ -167,23 +144,7 @@ export function ProductsView({
   async function handleToggleActive(product: Product) {
     setTogglingId(product.id);
     try {
-      if (!isOwner) {
-        const nextActive = !product.isActive;
-        await createApprovalRequest({
-          type: 'product_toggle',
-          targetPartnerId: '',
-          targetPartnerName: '',
-          targetProductId: product.id,
-          requestedBy: activePartner,
-          summaryEn: `${nextActive ? 'Activate' : 'Deactivate'} product "${product.name}"`,
-          summaryBn: `পণ্য ${nextActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'} করার অনুরোধ: "${product.nameBn || product.name}"`,
-          payload: { isActive: nextActive },
-        });
-        await onRefreshApprovals();
-        onNotify('success', t.approvalSentNotice);
-        return;
-      }
-      await toggleProductActive(product.id, !product.isActive);
+      await toggleProductActive(product.id, !product.isActive, activePartner);
       await onRefresh();
     } catch (err) {
       onNotify('error', extractFriendlyErrorMessage(err, t.errorGeneric));
@@ -196,21 +157,6 @@ export function ProductsView({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      if (!isOwner) {
-        await createApprovalRequest({
-          type: 'product_delete',
-          targetPartnerId: '',
-          targetPartnerName: '',
-          targetProductId: deleteTarget.id,
-          requestedBy: activePartner,
-          summaryEn: `Delete product "${deleteTarget.name}"`,
-          summaryBn: `পণ্য মুছে ফেলার অনুরোধ: "${deleteTarget.nameBn || deleteTarget.name}"`,
-        });
-        await onRefreshApprovals();
-        setDeleteTarget(null);
-        onNotify('success', t.approvalSentNotice);
-        return;
-      }
       await deleteProduct(deleteTarget.id);
       await onRefresh();
       setDeleteTarget(null);
@@ -225,7 +171,7 @@ export function ProductsView({
   async function handleSeedDefaults() {
     setSeeding(true);
     try {
-      const added = await seedDefaultMenuItems();
+      const added = await seedDefaultMenuItems(activePartner);
       await onRefresh();
       onNotify('success', `Added ${added} Healthy Bites menu items.`);
     } catch (err) {
@@ -270,15 +216,6 @@ export function ProductsView({
           </button>
         </div>
       </section>
-
-      {!isOwner && (
-        <section className="glass-card rounded-2xl px-4 py-3.5 flex items-center gap-3">
-          <GlassIcon icon={Info} tone="sky" size="sm" />
-          <p className="text-xs sm:text-sm font-medium text-[#143D2B]">
-            {t.ownerOnlyProductNotice}
-          </p>
-        </section>
-      )}
 
       {/* Editorial Menu Strip */}
       <section className="glass-card rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 items-stretch">
@@ -377,6 +314,14 @@ export function ProductsView({
                             {product.isActive ? t.statusActive : t.statusInactive}
                           </span>
                         </p>
+                        {(product.createdByName || product.updatedByName) && (
+                          <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#143D2B]/80">
+                            <UserCheck className="w-3 h-3 shrink-0" />
+                            <span>
+                              {t.addedBy}: {product.createdByName || product.updatedByName}
+                            </span>
+                          </p>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-[#56655D] hidden sm:table-cell">
                         {product.category}

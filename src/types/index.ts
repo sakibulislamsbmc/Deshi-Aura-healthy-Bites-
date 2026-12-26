@@ -74,9 +74,17 @@ export function getPartnerAuthMethods(partner: Pick<PartnerProfile, 'partnerId' 
   return ['password_pin', 'pattern_lock'];
 }
 
+export type EntryCreatorRole = 'super_admin' | 'partner';
+
 export function isSuperAdminPartner(partner: Pick<PartnerProfile, 'partnerId' | 'role'> | null | undefined): boolean {
   if (!partner) return false;
   return partner.role === 'owner' || partner.partnerId === 'sakibul';
+}
+
+export function getEntryCreatorRole(
+  partner: Pick<PartnerProfile, 'partnerId' | 'role'> | null | undefined,
+): EntryCreatorRole {
+  return isSuperAdminPartner(partner) ? 'super_admin' : 'partner';
 }
 
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -205,7 +213,11 @@ export interface Product {
   isActive: boolean;
   sortOrder: number;
   createdBy: string;
+  createdByName?: string;
+  createdByRole?: EntryCreatorRole;
   updatedBy: string;
+  updatedByName?: string;
+  updatedByRole?: EntryCreatorRole;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -234,7 +246,10 @@ export interface DailySale {
   entriesCount: number;
   updatedByPartnerId?: string;
   updatedByName?: string;
+  updatedByRole?: EntryCreatorRole;
   createdBy: string;
+  createdByName?: string;
+  createdByRole?: EntryCreatorRole;
   updatedBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -250,6 +265,8 @@ export interface SaleLineItem {
   quantity: number;
   subtotal: number;
   updatedBy: string;
+  updatedByName?: string;
+  updatedByRole?: EntryCreatorRole;
   updatedAt?: Timestamp | null;
 }
 
@@ -302,6 +319,8 @@ export interface PosOrder {
   partnerName: string;
   createdAtMs: number;
   createdBy: string;
+  createdByName?: string;
+  createdByRole?: EntryCreatorRole;
   updatedBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -346,7 +365,11 @@ export interface ExpenseRecord {
   partnerId: string;
   partnerName: string;
   createdBy: string;
+  createdByName?: string;
+  createdByRole?: EntryCreatorRole;
   updatedBy: string;
+  updatedByName?: string;
+  updatedByRole?: EntryCreatorRole;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -371,6 +394,8 @@ export interface PartnerDrawing {
   recordedByPartnerId: string;
   recordedByName: string;
   createdBy: string;
+  createdByName?: string;
+  createdByRole?: EntryCreatorRole;
   updatedBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

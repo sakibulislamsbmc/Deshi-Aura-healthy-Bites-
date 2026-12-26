@@ -10,11 +10,13 @@ import {
   Sun,
   Sunset,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
   PAYMENT_METHODS,
   getOrderItems,
+  type ActivePartnerSession,
   type DailySale,
   type ExpenseRecord,
   type Language,
@@ -54,6 +56,7 @@ type HistoryTab = 'orders' | 'daily';
 interface HistoryViewProps {
   lang: Language;
   isOwner: boolean;
+  activePartner: ActivePartnerSession;
   sales: DailySale[];
   orders: PosOrder[];
   expenses: ExpenseRecord[];
@@ -81,6 +84,7 @@ function formatTimeShort(ms: number): string {
 export function HistoryView({
   lang,
   isOwner,
+  activePartner,
   sales,
   orders,
   expenses,
@@ -278,6 +282,7 @@ export function HistoryView({
         order: deleteOrderTarget,
         existingSummary: summary,
         existingItems: items,
+        activePartner,
       });
       const removedId = deleteOrderTarget.id;
       const dateKey = deleteOrderTarget.dateKey;
@@ -579,15 +584,17 @@ export function HistoryView({
                         </span>
                       </div>
 
-                      {(ord.customerDetails || ord.notes || ord.partnerName) && (
+                      {(ord.customerDetails || ord.notes) && (
                         <p className="text-xs text-[#6B7B72] break-words">
-                          {[
-                            ord.customerDetails,
-                            ord.notes,
-                            ord.partnerName ? `${t.recordedBy}: ${ord.partnerName}` : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
+                          {[ord.customerDetails, ord.notes].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                      {(ord.createdByName || ord.partnerName) && (
+                        <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[#143D2B]/85">
+                          <UserCheck className="w-3 h-3 shrink-0" />
+                          <span>
+                            {t.addedBy}: {ord.createdByName || ord.partnerName}
+                          </span>
                         </p>
                       )}
                     </div>
@@ -662,10 +669,16 @@ export function HistoryView({
                           >
                             {formatDateDisplay(s.dateKey)}
                           </button>
-                          {(s.updatedByName || s.notes) && (
+                          {(s.createdByName || s.updatedByName) && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#143D2B]/85">
+                              <UserCheck className="w-3 h-3 shrink-0" />
+                              <span>
+                                {t.addedBy}: {s.createdByName || s.updatedByName}
+                              </span>
+                            </p>
+                          )}
+                          {s.notes && (
                             <p className="text-[11px] text-[#56655D] truncate max-w-[200px] mt-0.5">
-                              {s.updatedByName ? s.updatedByName : ''}
-                              {s.updatedByName && s.notes ? ' · ' : ''}
                               {s.notes}
                             </p>
                           )}

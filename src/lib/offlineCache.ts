@@ -187,10 +187,19 @@ export function getOfflineAuthHint(): { email: string; authorized: boolean } | n
   }
 }
 
+function dispatchWriteError(err: unknown): void {
+  try {
+    window.dispatchEvent(new CustomEvent('deshi-aura-write-error', { detail: err }));
+  } catch {
+    // Ignore
+  }
+}
+
 /**
  * When offline, Firestore write promises stay pending until network ack even though
- * IndexedDB writes succeed immediately. Race against a short grace timer so the UI
- * completes instantaneously while Firestore queues the sync automatically.
+ * IndexedDB writes succeed immediately (only when already authenticated). Race against
+ * a short grace timer so the UI stays responsive, while still surfacing any real write
+ * rejection (such as permission-denied) via event or thrown error.
  */
 export async function withOfflineGrace<T>(
   promise: Promise<T>,
@@ -199,7 +208,8 @@ export async function withOfflineGrace<T>(
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     incrementPendingSyncCount();
     promise.catch((err) => {
-      console.warn('Queued offline write will retry on reconnect:', err);
+      console.error('Queued offline write failed on sync:', err);
+      dispatchWriteError(err);
     });
     await new Promise((resolve) => window.setTimeout(resolve, graceMs));
     return { syncedNow: false };
@@ -221,10 +231,11 @@ export async function withOfflineGrace<T>(
     incrementPendingSyncCount();
     promise
       .then(() => {
-        // Still resolved shortly after
+        // Synced shortly after timeout
       })
       .catch((err) => {
-        console.warn('Deferred write warning:', err);
+        console.error('Deferred write rejected by central database:', err);
+        dispatchWriteError(err);
       });
     return { syncedNow: false };
   }

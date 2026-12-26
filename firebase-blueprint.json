@@ -76,7 +76,11 @@
         "isActive": { "type": "boolean" },
         "sortOrder": { "type": "number" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "updatedByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -97,7 +101,10 @@
         "entriesCount": { "type": "number" },
         "updatedByPartnerId": { "type": "string", "minLength": 0, "maxLength": 64 },
         "updatedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "updatedByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -117,6 +124,8 @@
         "quantity": { "type": "number" },
         "subtotal": { "type": "number" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "updatedByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "productId", "productName", "unitPrice", "quantity", "subtotal", "updatedBy", "updatedAt"]
@@ -139,7 +148,11 @@
         "partnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "updatedByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -159,6 +172,8 @@
         "recordedByPartnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "recordedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -205,6 +220,8 @@
         "partnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "createdAtMs": { "type": "number" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["super_admin", "partner"] },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

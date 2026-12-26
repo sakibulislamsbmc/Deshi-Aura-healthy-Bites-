@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -13,6 +14,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
@@ -22,15 +24,17 @@ import {
   SCHEMA_BOUNDS,
   VALID_DATE_KEY_REGEX,
   VALID_ID_REGEX,
+  getEntryCreatorRole,
+  getOrderItems,
   type ActivePartnerSession,
   type ApprovalRequest,
   type ApprovalRequestType,
   type AuthorizedEmail,
   type DailySale,
   type DrawingInput,
+  type EntryCreatorRole,
   type ExpenseInput,
   type ExpenseRecord,
-  getOrderItems,
   type PartnerDrawing,
   type PartnerProfile,
   type PartnerRole,
@@ -44,30 +48,54 @@ import {
   type SaleShift,
   type SaveSaleMode,
 } from '@/src/types';
-import { auth, db, handleFirestoreError } from './firebase';
+import { auth, db, ensurePartnerCloudSession, handleFirestoreError } from './firebase';
 import { slugifyProductId } from './dates';
 import { createRandomSaltHex, formatPatternSecret, hashSecretWithSalt } from './crypto';
-import {
-  getCachedLineItemsInRange,
-  loadOfflineSnapshot,
-  removeCachedDailySale,
-  removeCachedOrder,
-  saveOfflineSnapshot,
-  upsertCachedDailySale,
-  upsertCachedOrder,
-  withOfflineGrace,
-} from './offlineCache';
+import { withOfflineGrace } from './offlineCache';
 
 function requireVerifiedUid(): string {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Authentication required.');
+    throw new Error('CLOUD_SESSION_REQUIRED');
   }
   return user.uid;
 }
 
-function getCurrentCloudUid(): string | null {
-  return auth.currentUser?.uid || null;
+function readCurrentUid(): string | null {
+  return auth.currentUser ? auth.currentUser.uid : null;
+}
+
+async function requireCloudUid(): Promise<string> {
+  const existingUid = readCurrentUid();
+  if (existingUid) {
+    return existingUid;
+  }
+  const res = await ensurePartnerCloudSession();
+  const nextUid = readCurrentUid();
+  if (res.connected && nextUid) {
+    return nextUid;
+  }
+  if (res.providerBlocked) {
+    throw new Error('CLOUD_AUTH_PROVIDER_DISABLED');
+  }
+  throw new Error('CLOUD_SESSION_REQUIRED');
+}
+
+function resolveActor(activePartner?: ActivePartnerSession | null): {
+  name: string;
+  role: EntryCreatorRole;
+} {
+  if (activePartner) {
+    return {
+      name: clampString(activePartner.displayName || '', SCHEMA_BOUNDS.maxName),
+      role: getEntryCreatorRole(activePartner),
+    };
+  }
+  const email = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (email === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase()) {
+    return { name: 'Sakibul Islam Sabbir', role: 'super_admin' };
+  }
+  return { name: 'Partner', role: 'partner' };
 }
 
 export function getDefaultSeedPartners(): PartnerProfile[] {
@@ -136,7 +164,6 @@ export async function checkIsAuthorizedAdmin(
 /**
  * Ensures initial Healthy Bites menu products and the 3 partner profiles
  * are seeded once via persisted sentinel fields in `/settings/shop`.
- * Skips safely when offline so offline startup never stalls.
  */
 export async function ensureInitialWorkspaceSeeded(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -170,7 +197,11 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
             isActive: true,
             sortOrder: item.sortOrder,
             createdBy: uid,
+            createdByName: 'Sakibul Islam Sabbir',
+            createdByRole: 'super_admin' as EntryCreatorRole,
             updatedBy: uid,
+            updatedByName: 'Sakibul Islam Sabbir',
+            updatedByRole: 'super_admin' as EntryCreatorRole,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -199,7 +230,6 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
             updatedAt: serverTimestamp(),
           });
         } else if (!partnerPinsV2Done && p.role === 'partner') {
-          // One-time migration applying precomputed salted PBKDF2 hashes (zero plaintext)
           batch.update(pRef, {
             pinSalt: p.pinSalt,
             pinHash: p.pinHash,
@@ -228,8 +258,11 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
   }
 }
 
-export async function seedDefaultMenuItems(): Promise<number> {
-  const uid = requireVerifiedUid();
+export async function seedDefaultMenuItems(
+  activePartner?: ActivePartnerSession | null,
+): Promise<number> {
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   const existingSnap = await fetchProducts();
   const existingIds = new Set(existingSnap.map((p) => p.id));
   const missing = INITIAL_HEALTHY_BITES_MENU.filter((m) => !existingIds.has(m.id));
@@ -237,9 +270,8 @@ export async function seedDefaultMenuItems(): Promise<number> {
 
   try {
     const batch = writeBatch(db);
-    const addedProducts: Product[] = [];
     for (const item of missing) {
-      const payload = {
+      batch.set(doc(db, 'products', item.id), {
         id: item.id,
         name: clampString(item.name, SCHEMA_BOUNDS.maxName),
         nameBn: clampString(item.nameBn, SCHEMA_BOUNDS.maxName),
@@ -248,17 +280,16 @@ export async function seedDefaultMenuItems(): Promise<number> {
         isActive: true,
         sortOrder: item.sortOrder,
         createdBy: uid,
+        createdByName: actor.name,
+        createdByRole: actor.role,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
-      batch.set(doc(db, 'products', item.id), payload);
-      addedProducts.push({ ...payload, createdAt: null, updatedAt: null });
+      });
     }
     await withOfflineGrace(batch.commit());
-    saveOfflineSnapshot({
-      products: [...existingSnap, ...addedProducts].sort((a, b) => a.sortOrder - b.sortOrder),
-    });
     return missing.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'products');
@@ -266,26 +297,220 @@ export async function seedDefaultMenuItems(): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
+// Real-Time Shared Workspace Listeners (Single Source of Truth)
+// ---------------------------------------------------------------------------
+export function subscribeToPartners(
+  onData: (partners: PartnerProfile[]) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'partners'), orderBy('sortOrder', 'asc'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as PartnerProfile));
+    },
+    (err) => {
+      console.error('Firestore partners listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToProducts(
+  onData: (products: Product[]) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'products'), orderBy('sortOrder', 'asc'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as Product));
+    },
+    (err) => {
+      console.error('Firestore products listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToDailySales(
+  onData: (sales: DailySale[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 400,
+): Unsubscribe {
+  const q = query(collection(db, 'dailySales'), orderBy('dateKey', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as DailySale));
+    },
+    (err) => {
+      console.error('Firestore dailySales listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToOrders(
+  onData: (orders: PosOrder[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 1000,
+): Unsubscribe {
+  const q = query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as PosOrder));
+    },
+    (err) => {
+      console.error('Firestore orders listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToExpenses(
+  onData: (expenses: ExpenseRecord[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 1000,
+): Unsubscribe {
+  const q = query(collection(db, 'expenses'), orderBy('dateKey', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as ExpenseRecord));
+    },
+    (err) => {
+      console.error('Firestore expenses listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToDrawings(
+  onData: (drawings: PartnerDrawing[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 500,
+): Unsubscribe {
+  const q = query(collection(db, 'drawings'), orderBy('dateKey', 'desc'), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as PartnerDrawing));
+    },
+    (err) => {
+      console.error('Firestore drawings listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToApprovalRequests(
+  onData: (requests: ApprovalRequest[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 200,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'securityRequests'),
+    orderBy('createdAtMs', 'desc'),
+    limit(maxDocs),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as ApprovalRequest));
+    },
+    (err) => {
+      console.error('Firestore securityRequests listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToLineItemsInRange(
+  startDateKey: string,
+  endDateKey: string,
+  onData: (items: SaleLineItem[]) => void,
+  onError?: (err: unknown) => void,
+  maxDocs = 1500,
+): Unsubscribe {
+  const q = query(
+    collectionGroup(db, 'items'),
+    where('dateKey', '>=', startDateKey),
+    where('dateKey', '<=', endDateKey),
+    limit(maxDocs),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as SaleLineItem));
+    },
+    (err) => {
+      console.error('Firestore lineItems listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToDailySaleByDate(
+  dateKey: string,
+  onData: (data: { summary: DailySale | null; items: SaleLineItem[] }) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  let latestSummary: DailySale | null = null;
+  let latestItems: SaleLineItem[] = [];
+  let hasSummary = false;
+  let hasItems = false;
+
+  const emit = () => {
+    if (hasSummary && hasItems) {
+      onData({ summary: latestSummary, items: latestItems });
+    }
+  };
+
+  const unsubSummary = onSnapshot(
+    doc(db, 'dailySales', dateKey),
+    (snap) => {
+      latestSummary = snap.exists() ? (snap.data() as DailySale) : null;
+      hasSummary = true;
+      emit();
+    },
+    (err) => {
+      console.error(`Firestore dailySales/${dateKey} listener error:`, err);
+      onError?.(err);
+    },
+  );
+
+  const unsubItems = onSnapshot(
+    query(collection(db, 'dailySales', dateKey, 'items'), limit(400)),
+    (snap) => {
+      latestItems = snap.docs.map((d) => d.data() as SaleLineItem);
+      hasItems = true;
+      emit();
+    },
+    (err) => {
+      console.error(`Firestore dailySales/${dateKey}/items listener error:`, err);
+      onError?.(err);
+    },
+  );
+
+  return () => {
+    unsubSummary();
+    unsubItems();
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Partners & Access Security
 // ---------------------------------------------------------------------------
 export async function fetchPartners(): Promise<PartnerProfile[]> {
-  if (!getCurrentCloudUid()) {
-    const cached = loadOfflineSnapshot().partners;
-    return cached.length > 0 ? cached : getDefaultSeedPartners();
-  }
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'partners'), orderBy('sortOrder', 'asc'), limit(20));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as PartnerProfile);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ partners: list });
-      return list;
-    }
-    const cached = loadOfflineSnapshot().partners;
-    return cached.length > 0 ? cached : getDefaultSeedPartners();
-  } catch {
-    const cached = loadOfflineSnapshot().partners;
-    return cached.length > 0 ? cached : getDefaultSeedPartners();
+    return snap.docs.map((d) => d.data() as PartnerProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'partners');
   }
 }
 
@@ -306,10 +531,6 @@ export async function updatePartnerPin(partnerId: string, newPin: string): Promi
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === partnerId ? { ...p, pinSalt, pinHash, updatedBy: uid } : p,
-    );
-    if (cached.length > 0) saveOfflineSnapshot({ partners: cached });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `partners/${partnerId}`);
   }
@@ -332,12 +553,6 @@ export async function updatePartnerPattern(partnerId: string, nodes: number[]): 
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === partnerId
-        ? { ...p, patternSalt, patternHash, hasPattern: true, updatedBy: uid }
-        : p,
-    );
-    if (cached.length > 0) saveOfflineSnapshot({ partners: cached });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `partners/${partnerId}`);
   }
@@ -355,12 +570,6 @@ export async function clearPartnerPattern(partnerId: string): Promise<void> {
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === partnerId
-        ? { ...p, patternSalt: '', patternHash: '', hasPattern: false, updatedBy: uid }
-        : p,
-    );
-    if (cached.length > 0) saveOfflineSnapshot({ partners: cached });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `partners/${partnerId}`);
   }
@@ -413,31 +622,25 @@ export async function deleteAuthorizedEmail(email: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Products CRUD
+// Shared Products CRUD (Super Admin & Partners write directly to /products)
 // ---------------------------------------------------------------------------
 export async function fetchProducts(): Promise<Product[]> {
-  if (!getCurrentCloudUid()) {
-    const cached = loadOfflineSnapshot().products;
-    return cached.length > 0 ? cached : getDefaultSeedProducts();
-  }
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'products'), orderBy('sortOrder', 'asc'), limit(200));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as Product);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ products: list });
-      return list;
-    }
-    const cached = loadOfflineSnapshot().products;
-    return cached.length > 0 ? cached : getDefaultSeedProducts();
-  } catch {
-    const cached = loadOfflineSnapshot().products;
-    return cached.length > 0 ? cached : getDefaultSeedProducts();
+    return snap.docs.map((d) => d.data() as Product);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
   }
 }
 
-export async function createProduct(input: ProductInput): Promise<Product> {
-  const uid = requireVerifiedUid();
+export async function createProduct(
+  input: ProductInput,
+  activePartner?: ActivePartnerSession | null,
+): Promise<Product> {
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   const id = slugifyProductId(input.name);
   if (!VALID_ID_REGEX.test(id) || id.length > SCHEMA_BOUNDS.maxProductId) {
     throw new Error('Generated product ID is invalid.');
@@ -454,26 +657,30 @@ export async function createProduct(input: ProductInput): Promise<Product> {
     isActive: Boolean(input.isActive),
     sortOrder: sanitizeInt(input.sortOrder, 0, SCHEMA_BOUNDS.maxSortOrder),
     createdBy: uid,
+    createdByName: actor.name,
+    createdByRole: actor.role,
     updatedBy: uid,
+    updatedByName: actor.name,
+    updatedByRole: actor.role,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'products', id), payload);
-    await withOfflineGrace(batch.commit());
-    const created: Product = { ...payload, createdAt: null, updatedAt: null };
-    const cached = loadOfflineSnapshot().products.filter((p) => p.id !== id);
-    saveOfflineSnapshot({ products: [...cached, created].sort((a, b) => a.sortOrder - b.sortOrder) });
-    return created;
+    await withOfflineGrace(setDoc(doc(db, 'products', id), payload));
+    return { ...payload, createdAt: null, updatedAt: null };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `products/${id}`);
   }
 }
 
-export async function updateProduct(productId: string, input: ProductInput): Promise<void> {
-  const uid = requireVerifiedUid();
+export async function updateProduct(
+  productId: string,
+  input: ProductInput,
+  activePartner?: ActivePartnerSession | null,
+): Promise<void> {
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   if (!VALID_ID_REGEX.test(productId) || productId.length > SCHEMA_BOUNDS.maxProductId) {
     throw new Error('Invalid product ID.');
   }
@@ -481,55 +688,51 @@ export async function updateProduct(productId: string, input: ProductInput): Pro
   if (!cleanName) throw new Error('Product name is required.');
 
   try {
-    const patch = {
-      name: cleanName,
-      nameBn: clampString(input.nameBn || '', SCHEMA_BOUNDS.maxName),
-      category: clampString(input.category || 'Other', SCHEMA_BOUNDS.maxCategory),
-      price: sanitizeNumber(input.price, 0, SCHEMA_BOUNDS.maxPrice),
-      isActive: Boolean(input.isActive),
-      sortOrder: sanitizeInt(input.sortOrder, 0, SCHEMA_BOUNDS.maxSortOrder),
-      updatedBy: uid,
-    };
     await withOfflineGrace(
       updateDoc(doc(db, 'products', productId), {
-        ...patch,
+        name: cleanName,
+        nameBn: clampString(input.nameBn || '', SCHEMA_BOUNDS.maxName),
+        category: clampString(input.category || 'Other', SCHEMA_BOUNDS.maxCategory),
+        price: sanitizeNumber(input.price, 0, SCHEMA_BOUNDS.maxPrice),
+        isActive: Boolean(input.isActive),
+        sortOrder: sanitizeInt(input.sortOrder, 0, SCHEMA_BOUNDS.maxSortOrder),
+        updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot().products.map((p) =>
-      p.id === productId ? { ...p, ...patch } : p,
-    );
-    saveOfflineSnapshot({ products: cached.sort((a, b) => a.sortOrder - b.sortOrder) });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
   }
 }
 
-export async function toggleProductActive(productId: string, isActive: boolean): Promise<void> {
-  const uid = requireVerifiedUid();
+export async function toggleProductActive(
+  productId: string,
+  isActive: boolean,
+  activePartner?: ActivePartnerSession | null,
+): Promise<void> {
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   try {
     await withOfflineGrace(
       updateDoc(doc(db, 'products', productId), {
         isActive: Boolean(isActive),
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: serverTimestamp(),
       }),
     );
-    const cached = loadOfflineSnapshot().products.map((p) =>
-      p.id === productId ? { ...p, isActive: Boolean(isActive), updatedBy: uid } : p,
-    );
-    saveOfflineSnapshot({ products: cached });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
   }
 }
 
 export async function deleteProduct(productId: string): Promise<void> {
-  requireVerifiedUid();
+  await requireCloudUid();
   try {
     await withOfflineGrace(deleteDoc(doc(db, 'products', productId)));
-    const cached = loadOfflineSnapshot().products.filter((p) => p.id !== productId);
-    saveOfflineSnapshot({ products: cached });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
   }
@@ -539,18 +742,13 @@ export async function deleteProduct(productId: string): Promise<void> {
 // Daily Sales CRUD & Shift-Aware Queries
 // ---------------------------------------------------------------------------
 export async function fetchDailySales(maxDocs = 400): Promise<DailySale[]> {
-  if (!getCurrentCloudUid()) return loadOfflineSnapshot().sales;
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'dailySales'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as DailySale);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ sales: list });
-      return list;
-    }
-    return loadOfflineSnapshot().sales;
-  } catch {
-    return loadOfflineSnapshot().sales;
+    return snap.docs.map((d) => d.data() as DailySale);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'dailySales');
   }
 }
 
@@ -560,37 +758,18 @@ export async function fetchDailySaleByDate(
   if (!VALID_DATE_KEY_REGEX.test(dateKey)) {
     throw new Error('Invalid date format.');
   }
-  if (!getCurrentCloudUid()) {
-    const snap = loadOfflineSnapshot();
-    return {
-      summary: snap.sales.find((s) => s.dateKey === dateKey) || null,
-      items: snap.lineItemsByDate[dateKey] || [],
-    };
-  }
+  await requireCloudUid();
   try {
     const [summarySnap, itemsSnap] = await Promise.all([
       getDoc(doc(db, 'dailySales', dateKey)),
       getDocs(query(collection(db, 'dailySales', dateKey, 'items'), limit(400))),
     ]);
-    const summary = summarySnap.exists() ? (summarySnap.data() as DailySale) : null;
-    const items = itemsSnap.docs.map((d) => d.data() as SaleLineItem);
-    if (summary || items.length > 0) {
-      saveOfflineSnapshot({
-        lineItemsByDate: { [dateKey]: items },
-      });
-      return { summary, items };
-    }
-    const snap = loadOfflineSnapshot();
     return {
-      summary: snap.sales.find((s) => s.dateKey === dateKey) || null,
-      items: snap.lineItemsByDate[dateKey] || [],
+      summary: summarySnap.exists() ? (summarySnap.data() as DailySale) : null,
+      items: itemsSnap.docs.map((d) => d.data() as SaleLineItem),
     };
-  } catch {
-    const snap = loadOfflineSnapshot();
-    return {
-      summary: snap.sales.find((s) => s.dateKey === dateKey) || null,
-      items: snap.lineItemsByDate[dateKey] || [],
-    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `dailySales/${dateKey}`);
   }
 }
 
@@ -602,7 +781,7 @@ export async function fetchLineItemsInRange(
   if (!VALID_DATE_KEY_REGEX.test(startDateKey) || !VALID_DATE_KEY_REGEX.test(endDateKey)) {
     throw new Error('Invalid date range.');
   }
-  if (!getCurrentCloudUid()) return getCachedLineItemsInRange(startDateKey, endDateKey);
+  await requireCloudUid();
   try {
     const q = query(
       collectionGroup(db, 'items'),
@@ -611,47 +790,26 @@ export async function fetchLineItemsInRange(
       limit(maxDocs),
     );
     const snap = await getDocs(q);
-    const items = snap.docs.map((d) => d.data() as SaleLineItem);
-    if (items.length > 0) {
-      const byDate: Record<string, SaleLineItem[]> = {};
-      for (const item of items) {
-        if (!byDate[item.dateKey]) byDate[item.dateKey] = [];
-        byDate[item.dateKey].push(item);
-      }
-      saveOfflineSnapshot({ lineItemsByDate: byDate });
-      return items;
-    }
-    return getCachedLineItemsInRange(startDateKey, endDateKey);
-  } catch {
-    return getCachedLineItemsInRange(startDateKey, endDateKey);
+    return snap.docs.map((d) => d.data() as SaleLineItem);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'items');
   }
 }
 
 export async function fetchAllLineItems(maxDocs = 3000): Promise<SaleLineItem[]> {
-  if (!getCurrentCloudUid()) return getCachedLineItemsInRange('0000-01-01', '9999-12-31');
+  await requireCloudUid();
   try {
     const q = query(collectionGroup(db, 'items'), limit(maxDocs));
     const snap = await getDocs(q);
-    const items = snap.docs.map((d) => d.data() as SaleLineItem);
-    if (items.length > 0) {
-      const byDate: Record<string, SaleLineItem[]> = {};
-      for (const item of items) {
-        if (!byDate[item.dateKey]) byDate[item.dateKey] = [];
-        byDate[item.dateKey].push(item);
-      }
-      saveOfflineSnapshot({ lineItemsByDate: byDate });
-      return items;
-    }
-    return getCachedLineItemsInRange('0000-01-01', '9999-12-31');
-  } catch {
-    return getCachedLineItemsInRange('0000-01-01', '9999-12-31');
+    return snap.docs.map((d) => d.data() as SaleLineItem);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'items');
   }
 }
 
 /**
  * Shift-aware daily sale save: updates ONLY the active shift (`morning` or `afternoon`)
  * while preserving the other shift's saved items and recomputing End-of-Day totals.
- * Legacy items without a `shift` field are treated as `morning` so no history is lost.
  */
 export async function saveDailySale(params: {
   dateKey: string;
@@ -663,8 +821,8 @@ export async function saveDailySale(params: {
   existingItems: SaleLineItem[];
   activePartner?: ActivePartnerSession | null;
 }): Promise<{ summary: DailySale; items: SaleLineItem[]; syncedNow: boolean }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${params.activePartner?.partnerId || 'partner'}`;
+  const uid = await requireCloudUid();
+  const actor = resolveActor(params.activePartner);
   const {
     dateKey,
     shift,
@@ -680,11 +838,9 @@ export async function saveDailySale(params: {
     throw new Error('Invalid date key. Use YYYY-MM-DD.');
   }
 
-  // Separate existing items into this shift vs the other shift
   const currentShiftExisting = existingItems.filter((item) => (item.shift || 'morning') === shift);
   const otherShiftExisting = existingItems.filter((item) => (item.shift || 'morning') !== shift);
 
-  // Build updated items for the active shift
   const shiftMap = new Map<
     string,
     {
@@ -763,128 +919,93 @@ export async function saveDailySale(params: {
       quantity: i.quantity,
       subtotal: i.subtotal,
       updatedBy: uid,
+      updatedByName: actor.name,
+      updatedByRole: actor.role,
       updatedAt: null,
     })),
   ];
 
-  // Recompute morning, afternoon, and combined end-of-day totals
-  let morningRevenue = 0;
-  let morningItems = 0;
-  let afternoonRevenue = 0;
-  let afternoonItems = 0;
-  const qtyByProduct = new Map<string, { name: string; qty: number }>();
-
-  for (const item of combinedAllItems) {
-    if ((item.shift || 'morning') === 'morning') {
-      morningRevenue += item.subtotal;
-      morningItems += item.quantity;
-    } else {
-      afternoonRevenue += item.subtotal;
-      afternoonItems += item.quantity;
-    }
-    const prev = qtyByProduct.get(item.productId) || { name: item.productName, qty: 0 };
-    prev.qty += item.quantity;
-    qtyByProduct.set(item.productId, prev);
-  }
-
-  morningRevenue = Math.round(morningRevenue * 100) / 100;
-  afternoonRevenue = Math.round(afternoonRevenue * 100) / 100;
-  const totalRevenue = Math.round((morningRevenue + afternoonRevenue) * 100) / 100;
-  const totalItems = morningItems + afternoonItems;
-
-  let bestSellerName = '';
-  let bestSellerQty = 0;
-  for (const entry of qtyByProduct.values()) {
-    if (
-      entry.qty > bestSellerQty ||
-      (entry.qty === bestSellerQty && entry.name.localeCompare(bestSellerName) < 0)
-    ) {
-      bestSellerQty = entry.qty;
-      bestSellerName = entry.name;
-    }
-  }
-
+  const metrics = computeSummaryMetrics(combinedAllItems);
   const cleanNotes = clampString(notes || '', SCHEMA_BOUNDS.maxNotes);
   const summaryRef = doc(db, 'dailySales', dateKey);
   const nextEntriesCount = Math.min(10000, (existingSummary?.entriesCount || 0) + 1);
   const updatedByPartnerId = activePartner?.partnerId || '';
-  const updatedByName = activePartner?.displayName || '';
 
   const resultingSummary: DailySale = {
     dateKey,
-    totalRevenue,
-    totalItems,
-    productCount: qtyByProduct.size,
-    morningRevenue,
-    morningItems,
-    afternoonRevenue,
-    afternoonItems,
-    bestSellerName,
-    bestSellerQty,
+    totalRevenue: metrics.totalRevenue,
+    totalItems: metrics.totalItems,
+    productCount: metrics.productCount,
+    morningRevenue: metrics.morningRevenue,
+    morningItems: metrics.morningItems,
+    afternoonRevenue: metrics.afternoonRevenue,
+    afternoonItems: metrics.afternoonItems,
+    bestSellerName: metrics.bestSellerName,
+    bestSellerQty: metrics.bestSellerQty,
     notes: cleanNotes,
     entriesCount: nextEntriesCount,
     updatedByPartnerId,
-    updatedByName,
+    updatedByName: actor.name,
+    updatedByRole: actor.role,
     createdBy: existingSummary?.createdBy || uid,
+    createdByName: existingSummary?.createdByName || actor.name,
+    createdByRole: existingSummary?.createdByRole || actor.role,
     updatedBy: uid,
     createdAt: existingSummary?.createdAt || null,
     updatedAt: null,
   };
-
-  if (!cloudUid) {
-    upsertCachedDailySale(resultingSummary, combinedAllItems);
-    return { summary: resultingSummary, items: combinedAllItems, syncedNow: false };
-  }
 
   try {
     const batch = writeBatch(db);
 
     if (existingSummary) {
       batch.update(summaryRef, {
-        totalRevenue,
-        totalItems,
-        productCount: qtyByProduct.size,
-        morningRevenue,
-        morningItems,
-        afternoonRevenue,
-        afternoonItems,
-        bestSellerName: clampString(bestSellerName, SCHEMA_BOUNDS.maxName),
-        bestSellerQty,
+        totalRevenue: metrics.totalRevenue,
+        totalItems: metrics.totalItems,
+        productCount: metrics.productCount,
+        morningRevenue: metrics.morningRevenue,
+        morningItems: metrics.morningItems,
+        afternoonRevenue: metrics.afternoonRevenue,
+        afternoonItems: metrics.afternoonItems,
+        bestSellerName: clampString(metrics.bestSellerName, SCHEMA_BOUNDS.maxName),
+        bestSellerQty: metrics.bestSellerQty,
         notes: cleanNotes,
         entriesCount: nextEntriesCount,
         updatedByPartnerId,
-        updatedByName,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       });
     } else {
       batch.set(summaryRef, {
         dateKey,
-        totalRevenue,
-        totalItems,
-        productCount: qtyByProduct.size,
-        morningRevenue,
-        morningItems,
-        afternoonRevenue,
-        afternoonItems,
-        bestSellerName: clampString(bestSellerName, SCHEMA_BOUNDS.maxName),
-        bestSellerQty,
+        totalRevenue: metrics.totalRevenue,
+        totalItems: metrics.totalItems,
+        productCount: metrics.productCount,
+        morningRevenue: metrics.morningRevenue,
+        morningItems: metrics.morningItems,
+        afternoonRevenue: metrics.afternoonRevenue,
+        afternoonItems: metrics.afternoonItems,
+        bestSellerName: clampString(metrics.bestSellerName, SCHEMA_BOUNDS.maxName),
+        bestSellerQty: metrics.bestSellerQty,
         notes: cleanNotes,
         entriesCount: 1,
         updatedByPartnerId,
-        updatedByName,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         createdBy: uid,
+        createdByName: actor.name,
+        createdByRole: actor.role,
         updatedBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
-    // Write shift-keyed docs for active shift items
     for (const item of activeShiftItems) {
       const docId = makeShiftItemDocId(shift, item.productId);
-      const itemRef = doc(db, 'dailySales', dateKey, 'items', docId);
-      batch.set(itemRef, {
+      batch.set(doc(db, 'dailySales', dateKey, 'items', docId), {
         dateKey,
         productId: item.productId,
         productName: item.productName,
@@ -894,11 +1015,12 @@ export async function saveDailySale(params: {
         quantity: item.quantity,
         subtotal: item.subtotal,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: serverTimestamp(),
       });
     }
 
-    // Clean up removed items from this shift + legacy unshifted doc IDs replaced by morning__ doc
     for (const prevItem of currentShiftExisting) {
       const legacyId = prevItem.productId;
       const shiftId = makeShiftItemDocId(shift, prevItem.productId);
@@ -910,7 +1032,6 @@ export async function saveDailySale(params: {
     }
 
     const { syncedNow } = await withOfflineGrace(batch.commit());
-    upsertCachedDailySale(resultingSummary, combinedAllItems);
     return { summary: resultingSummary, items: combinedAllItems, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `dailySales/${dateKey}`);
@@ -921,25 +1042,15 @@ export async function deleteDailySale(dateKey: string): Promise<void> {
   if (!VALID_DATE_KEY_REGEX.test(dateKey)) {
     throw new Error('Invalid date key.');
   }
-  if (!getCurrentCloudUid()) {
-    removeCachedDailySale(dateKey);
-    return;
-  }
+  await requireCloudUid();
   try {
-    let docsToDelete: Array<{ ref: ReturnType<typeof doc> }> = [];
-    try {
-      const itemsSnap = await getDocs(query(collection(db, 'dailySales', dateKey, 'items'), limit(400)));
-      docsToDelete = itemsSnap.docs;
-    } catch {
-      // Offline fallback: delete cached shift IDs + summary
-    }
+    const itemsSnap = await getDocs(query(collection(db, 'dailySales', dateKey, 'items'), limit(400)));
     const batch = writeBatch(db);
-    for (const d of docsToDelete) {
+    for (const d of itemsSnap.docs) {
       batch.delete(d.ref);
     }
     batch.delete(doc(db, 'dailySales', dateKey));
     await withOfflineGrace(batch.commit());
-    removeCachedDailySale(dateKey);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `dailySales/${dateKey}`);
   }
@@ -949,18 +1060,13 @@ export async function deleteDailySale(dateKey: string): Promise<void> {
 // Daily Business Expenses CRUD (with Shift)
 // ---------------------------------------------------------------------------
 export async function fetchExpenses(maxDocs = 1000): Promise<ExpenseRecord[]> {
-  if (!getCurrentCloudUid()) return loadOfflineSnapshot().expenses;
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'expenses'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as ExpenseRecord);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ expenses: list });
-      return list;
-    }
-    return loadOfflineSnapshot().expenses;
-  } catch {
-    return loadOfflineSnapshot().expenses;
+    return snap.docs.map((d) => d.data() as ExpenseRecord);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'expenses');
   }
 }
 
@@ -968,8 +1074,8 @@ export async function createExpense(
   input: ExpenseInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ record: ExpenseRecord; syncedNow: boolean }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${activePartner.partnerId}`;
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
@@ -988,30 +1094,20 @@ export async function createExpense(
     amount,
     notes: clampString(input.notes || '', SCHEMA_BOUNDS.maxNotes),
     partnerId: activePartner.partnerId,
-    partnerName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+    partnerName: actor.name,
     createdBy: uid,
+    createdByName: actor.name,
+    createdByRole: actor.role,
     updatedBy: uid,
+    updatedByName: actor.name,
+    updatedByRole: actor.role,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  const record: ExpenseRecord = { ...payload, createdAt: null, updatedAt: null };
-  const saveLocal = () => {
-    const cached = [record, ...loadOfflineSnapshot().expenses.filter((e) => e.id !== id)].sort(
-      (a, b) => b.dateKey.localeCompare(a.dateKey),
-    );
-    saveOfflineSnapshot({ expenses: cached });
-  };
-
-  if (!cloudUid) {
-    saveLocal();
-    return { record, syncedNow: false };
-  }
-
   try {
     const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'expenses', id), payload));
-    saveLocal();
-    return { record, syncedNow };
+    return { record: { ...payload, createdAt: null, updatedAt: null }, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `expenses/${id}`);
   }
@@ -1022,47 +1118,32 @@ export async function updateExpense(
   input: ExpenseInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ syncedNow: boolean }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${activePartner.partnerId}`;
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
   const cleanTitle = clampString(input.title, SCHEMA_BOUNDS.maxTitle);
   if (!cleanTitle) throw new Error('Expense description is required.');
 
-  const patch = {
-    dateKey: input.dateKey,
-    shift: input.shift || 'morning',
-    category: input.category,
-    title: cleanTitle,
-    vendor: clampString(input.vendor || '', SCHEMA_BOUNDS.maxName),
-    amount: sanitizeNumber(input.amount, 0.01, SCHEMA_BOUNDS.maxAmount),
-    notes: clampString(input.notes || '', SCHEMA_BOUNDS.maxNotes),
-    partnerId: activePartner.partnerId,
-    partnerName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
-    updatedBy: uid,
-  };
-
-  const saveLocal = () => {
-    const cached = loadOfflineSnapshot()
-      .expenses.map((e) => (e.id === expenseId ? { ...e, ...patch } : e))
-      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-    saveOfflineSnapshot({ expenses: cached });
-  };
-
-  if (!cloudUid) {
-    saveLocal();
-    return { syncedNow: false };
-  }
-
   try {
     const { syncedNow } = await withOfflineGrace(
       updateDoc(doc(db, 'expenses', expenseId), {
-        ...patch,
+        dateKey: input.dateKey,
+        shift: input.shift || 'morning',
+        category: input.category,
+        title: cleanTitle,
+        vendor: clampString(input.vendor || '', SCHEMA_BOUNDS.maxName),
+        amount: sanitizeNumber(input.amount, 0.01, SCHEMA_BOUNDS.maxAmount),
+        notes: clampString(input.notes || '', SCHEMA_BOUNDS.maxNotes),
+        partnerId: activePartner.partnerId,
+        partnerName: actor.name,
+        updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: serverTimestamp(),
       }),
     );
-    saveLocal();
     return { syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `expenses/${expenseId}`);
@@ -1070,18 +1151,9 @@ export async function updateExpense(
 }
 
 export async function deleteExpense(expenseId: string): Promise<void> {
-  const removeLocal = () => {
-    saveOfflineSnapshot({
-      expenses: loadOfflineSnapshot().expenses.filter((e) => e.id !== expenseId),
-    });
-  };
-  if (!getCurrentCloudUid()) {
-    removeLocal();
-    return;
-  }
+  await requireCloudUid();
   try {
     await withOfflineGrace(deleteDoc(doc(db, 'expenses', expenseId)));
-    removeLocal();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `expenses/${expenseId}`);
   }
@@ -1091,18 +1163,13 @@ export async function deleteExpense(expenseId: string): Promise<void> {
 // Partner Personal Drawings CRUD
 // ---------------------------------------------------------------------------
 export async function fetchDrawings(maxDocs = 500): Promise<PartnerDrawing[]> {
-  if (!getCurrentCloudUid()) return loadOfflineSnapshot().drawings;
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'drawings'), orderBy('dateKey', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as PartnerDrawing);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ drawings: list });
-      return list;
-    }
-    return loadOfflineSnapshot().drawings;
-  } catch {
-    return loadOfflineSnapshot().drawings;
+    return snap.docs.map((d) => d.data() as PartnerDrawing);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'drawings');
   }
 }
 
@@ -1110,8 +1177,8 @@ export async function createDrawing(
   input: DrawingInput,
   activePartner: ActivePartnerSession,
 ): Promise<{ record: PartnerDrawing; syncedNow: boolean }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${activePartner.partnerId}`;
+  const uid = await requireCloudUid();
+  const actor = resolveActor(activePartner);
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
   }
@@ -1126,48 +1193,27 @@ export async function createDrawing(
     amount,
     reason: clampString(input.reason || '', SCHEMA_BOUNDS.maxReason),
     recordedByPartnerId: activePartner.partnerId,
-    recordedByName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+    recordedByName: actor.name,
     createdBy: uid,
+    createdByName: actor.name,
+    createdByRole: actor.role,
     updatedBy: uid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  const record: PartnerDrawing = { ...payload, createdAt: null, updatedAt: null };
-  const saveLocal = () => {
-    const cached = [record, ...loadOfflineSnapshot().drawings.filter((d) => d.id !== id)].sort(
-      (a, b) => b.dateKey.localeCompare(a.dateKey),
-    );
-    saveOfflineSnapshot({ drawings: cached });
-  };
-
-  if (!cloudUid) {
-    saveLocal();
-    return { record, syncedNow: false };
-  }
-
   try {
     const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'drawings', id), payload));
-    saveLocal();
-    return { record, syncedNow };
+    return { record: { ...payload, createdAt: null, updatedAt: null }, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `drawings/${id}`);
   }
 }
 
 export async function deleteDrawing(drawingId: string): Promise<void> {
-  const removeLocal = () => {
-    saveOfflineSnapshot({
-      drawings: loadOfflineSnapshot().drawings.filter((d) => d.id !== drawingId),
-    });
-  };
-  if (!getCurrentCloudUid()) {
-    removeLocal();
-    return;
-  }
+  await requireCloudUid();
   try {
     await withOfflineGrace(deleteDoc(doc(db, 'drawings', drawingId)));
-    removeLocal();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `drawings/${drawingId}`);
   }
@@ -1244,18 +1290,13 @@ function generateOrderNumber(dateKey: string, existingOrdersForDate: PosOrder[])
 }
 
 export async function fetchOrders(maxDocs = 1000): Promise<PosOrder[]> {
-  if (!getCurrentCloudUid()) return loadOfflineSnapshot().orders;
+  await requireCloudUid();
   try {
     const q = query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(maxDocs));
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as PosOrder);
-    if (list.length > 0) {
-      saveOfflineSnapshot({ orders: list });
-      return list;
-    }
-    return loadOfflineSnapshot().orders;
-  } catch {
-    return loadOfflineSnapshot().orders;
+    return snap.docs.map((d) => d.data() as PosOrder);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'orders');
   }
 }
 
@@ -1271,9 +1312,9 @@ export async function createPosOrder(params: {
   items: SaleLineItem[];
   syncedNow: boolean;
 }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${params.activePartner.partnerId}`;
+  const uid = await requireCloudUid();
   const { input, activePartner, existingSummary, existingItems, existingOrdersForDate } = params;
+  const actor = resolveActor(activePartner);
 
   if (!VALID_DATE_KEY_REGEX.test(input.dateKey)) {
     throw new Error('Invalid date format.');
@@ -1282,7 +1323,6 @@ export async function createPosOrder(params: {
     throw new Error('Please add at least one product to this order.');
   }
 
-  // Merge duplicate productIds inside the same order cleanly
   const mergedOrderItemsMap = new Map<string, PosOrderItem>();
   for (const rawItem of input.items) {
     if (!VALID_ID_REGEX.test(rawItem.productId) || rawItem.productId.length > SCHEMA_BOUNDS.maxProductId) {
@@ -1329,7 +1369,6 @@ export async function createPosOrder(params: {
     orderNumber,
     dateKey: input.dateKey,
     shift,
-    // Keep primary product fields populated for backward compatibility
     productId: firstItem.productId,
     productName: firstItem.productName,
     productNameBn: firstItem.productNameBn,
@@ -1344,15 +1383,16 @@ export async function createPosOrder(params: {
     customerDetails: clampString(input.customerDetails || '', 240),
     notes: clampString(input.notes || '', 300),
     partnerId: activePartner.partnerId,
-    partnerName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+    partnerName: actor.name,
     createdAtMs,
     createdBy: uid,
+    createdByName: actor.name,
+    createdByRole: actor.role,
     updatedBy: uid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  // Merge every item in the customer order into dailySales shift line items
   const nextItems: SaleLineItem[] = [...existingItems];
   const touchedDocs: Array<{ item: SaleLineItem; legacyDocToDelete?: string }> = [];
 
@@ -1375,6 +1415,8 @@ export async function createPosOrder(params: {
         quantity: mergedQty,
         subtotal: Math.round(effectiveUnitPrice * mergedQty * 100) / 100,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: null,
       };
       const legacyToDelete = !prev.shift && shift === 'morning' ? ordItem.productId : undefined;
@@ -1391,6 +1433,8 @@ export async function createPosOrder(params: {
         quantity: ordItem.quantity,
         subtotal: ordItem.subtotal,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: null,
       };
       nextItems.push(createdItemDoc);
@@ -1418,18 +1462,15 @@ export async function createPosOrder(params: {
     notes: cleanNotes,
     entriesCount: nextEntriesCount,
     updatedByPartnerId: activePartner.partnerId,
-    updatedByName: activePartner.displayName,
+    updatedByName: actor.name,
+    updatedByRole: actor.role,
     createdBy: existingSummary?.createdBy || uid,
+    createdByName: existingSummary?.createdByName || actor.name,
+    createdByRole: existingSummary?.createdByRole || actor.role,
     updatedBy: uid,
     createdAt: existingSummary?.createdAt || null,
     updatedAt: null,
   };
-
-  if (!cloudUid) {
-    upsertCachedOrder(order);
-    upsertCachedDailySale(summary, nextItems);
-    return { order, summary, items: nextItems, syncedNow: false };
-  }
 
   try {
     const batch = writeBatch(db);
@@ -1449,7 +1490,8 @@ export async function createPosOrder(params: {
         notes: cleanNotes,
         entriesCount: nextEntriesCount,
         updatedByPartnerId: activePartner.partnerId,
-        updatedByName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       });
@@ -1468,8 +1510,11 @@ export async function createPosOrder(params: {
         notes: cleanNotes,
         entriesCount: 1,
         updatedByPartnerId: activePartner.partnerId,
-        updatedByName: clampString(activePartner.displayName, SCHEMA_BOUNDS.maxName),
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         createdBy: uid,
+        createdByName: actor.name,
+        createdByRole: actor.role,
         updatedBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1478,8 +1523,7 @@ export async function createPosOrder(params: {
 
     for (const touched of touchedDocs) {
       const itemDocId = makeShiftItemDocId(shift, touched.item.productId);
-      const itemRef = doc(db, 'dailySales', input.dateKey, 'items', itemDocId);
-      batch.set(itemRef, {
+      batch.set(doc(db, 'dailySales', input.dateKey, 'items', itemDocId), {
         dateKey: touched.item.dateKey,
         productId: touched.item.productId,
         productName: touched.item.productName,
@@ -1489,6 +1533,8 @@ export async function createPosOrder(params: {
         quantity: touched.item.quantity,
         subtotal: touched.item.subtotal,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: serverTimestamp(),
       });
       if (touched.legacyDocToDelete) {
@@ -1497,9 +1543,6 @@ export async function createPosOrder(params: {
     }
 
     const { syncedNow } = await withOfflineGrace(batch.commit());
-    upsertCachedOrder(order);
-    upsertCachedDailySale(summary, nextItems);
-
     return { order, summary, items: nextItems, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
@@ -1510,14 +1553,15 @@ export async function deletePosOrder(params: {
   order: PosOrder;
   existingSummary: DailySale | null;
   existingItems: SaleLineItem[];
+  activePartner?: ActivePartnerSession | null;
 }): Promise<{
   summary: DailySale | null;
   items: SaleLineItem[];
   syncedNow: boolean;
 }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || 'local-partner';
-  const { order, existingSummary, existingItems } = params;
+  const uid = await requireCloudUid();
+  const actor = resolveActor(params.activePartner);
+  const { order, existingSummary, existingItems, activePartner } = params;
   const shift: SaleShift = order.shift === 'afternoon' ? 'afternoon' : 'morning';
   const orderItems = getOrderItems(order);
 
@@ -1550,36 +1594,13 @@ export async function deletePosOrder(params: {
         quantity: nextQty,
         subtotal: Math.round(effectivePrice * nextQty * 100) / 100,
         updatedBy: uid,
+        updatedByName: actor.name,
+        updatedByRole: actor.role,
         updatedAt: null,
       };
       nextItems[matchIdx] = updatedItemDoc;
       ops.push({ productId: ordItem.productId, action: 'update', doc: updatedItemDoc, legacyDocToDelete: legacyToDelete });
     }
-  }
-
-  if (!cloudUid) {
-    let nextSummary: DailySale | null = null;
-    if (existingSummary) {
-      if (nextItems.length === 0) {
-        nextSummary = null;
-      } else {
-        const metrics = computeSummaryMetrics(nextItems);
-        const nextEntriesCount = Math.min(10000, Math.max(1, existingSummary.entriesCount));
-        nextSummary = {
-          ...existingSummary,
-          ...metrics,
-          entriesCount: nextEntriesCount,
-          updatedBy: uid,
-        };
-      }
-    }
-    removeCachedOrder(order.id);
-    if (nextSummary) {
-      upsertCachedDailySale(nextSummary, nextItems);
-    } else if (existingSummary) {
-      removeCachedDailySale(order.dateKey);
-    }
-    return { summary: nextSummary, items: nextItems, syncedNow: false };
   }
 
   const summaryRef = doc(db, 'dailySales', order.dateKey);
@@ -1607,6 +1628,8 @@ export async function deletePosOrder(params: {
             quantity: op.doc.quantity,
             subtotal: op.doc.subtotal,
             updatedBy: uid,
+            updatedByName: actor.name,
+            updatedByRole: actor.role,
             updatedAt: serverTimestamp(),
           });
         }
@@ -1633,8 +1656,9 @@ export async function deletePosOrder(params: {
           bestSellerQty: metrics.bestSellerQty,
           notes: clampString(existingSummary.notes || '', SCHEMA_BOUNDS.maxNotes),
           entriesCount: nextEntriesCount,
-          updatedByPartnerId: existingSummary.updatedByPartnerId || '',
-          updatedByName: existingSummary.updatedByName || '',
+          updatedByPartnerId: activePartner?.partnerId || existingSummary.updatedByPartnerId || '',
+          updatedByName: activePartner ? actor.name : existingSummary.updatedByName || '',
+          updatedByRole: activePartner ? actor.role : existingSummary.updatedByRole || 'partner',
           updatedBy: uid,
           updatedAt: serverTimestamp(),
         });
@@ -1643,17 +1667,13 @@ export async function deletePosOrder(params: {
           ...metrics,
           entriesCount: nextEntriesCount,
           updatedBy: uid,
+          updatedByName: activePartner ? actor.name : existingSummary.updatedByName,
+          updatedByRole: activePartner ? actor.role : existingSummary.updatedByRole,
         };
       }
     }
 
     const { syncedNow } = await withOfflineGrace(batch.commit());
-    removeCachedOrder(order.id);
-    if (nextSummary) {
-      upsertCachedDailySale(nextSummary, nextItems);
-    } else if (existingSummary) {
-      removeCachedDailySale(order.dateKey);
-    }
     return { summary: nextSummary, items: nextItems, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `orders/${order.id}`);
@@ -1664,7 +1684,7 @@ export async function deletePosOrder(params: {
 // Super Admin Approval Requests Queue (/securityRequests/{requestId})
 // ---------------------------------------------------------------------------
 export async function fetchApprovalRequests(maxDocs = 200): Promise<ApprovalRequest[]> {
-  if (!getCurrentCloudUid()) return loadOfflineSnapshot().approvalRequests;
+  await requireCloudUid();
   try {
     const q = query(
       collection(db, 'securityRequests'),
@@ -1672,11 +1692,9 @@ export async function fetchApprovalRequests(maxDocs = 200): Promise<ApprovalRequ
       limit(maxDocs),
     );
     const snap = await getDocs(q);
-    const list = snap.docs.map((d) => d.data() as ApprovalRequest);
-    saveOfflineSnapshot({ approvalRequests: list });
-    return list;
-  } catch {
-    return loadOfflineSnapshot().approvalRequests;
+    return snap.docs.map((d) => d.data() as ApprovalRequest);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'securityRequests');
   }
 }
 
@@ -1692,12 +1710,10 @@ export async function createApprovalRequest(params: {
   newPatternNodes?: number[];
   payload?: Record<string, unknown>;
 }): Promise<{ request: ApprovalRequest; syncedNow: boolean }> {
-  const cloudUid = getCurrentCloudUid();
-  const uid = cloudUid || `local-${params.requestedBy.partnerId}`;
+  const uid = await requireCloudUid();
   const id = makeShortId('req');
   const createdAtMs = Date.now();
 
-  // Hash credentials immediately client-side — never store plaintext in requests
   let newPinSalt = '';
   let newPinHash = '';
   if (params.type === 'pin_change') {
@@ -1748,23 +1764,9 @@ export async function createApprovalRequest(params: {
     updatedAt: serverTimestamp(),
   };
 
-  const request: ApprovalRequest = { ...payload, createdAt: null, updatedAt: null };
-  const saveLocal = () => {
-    const cached = [request, ...loadOfflineSnapshot().approvalRequests.filter((r) => r.id !== id)].sort(
-      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
-    );
-    saveOfflineSnapshot({ approvalRequests: cached });
-  };
-
-  if (!cloudUid) {
-    saveLocal();
-    return { request, syncedNow: false };
-  }
-
   try {
     const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'securityRequests', id), payload));
-    saveLocal();
-    return { request, syncedNow };
+    return { request: { ...payload, createdAt: null, updatedAt: null }, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `securityRequests/${id}`);
   }
@@ -1785,9 +1787,6 @@ export async function approveSecurityRequest(
   const decidedAtMs = Date.now();
   const cleanNote = clampString(decisionNote, 240);
 
-  let updatedCachedPartners: PartnerProfile[] | null = null;
-  let updatedCachedProducts: Product[] | null = null;
-
   if (req.type === 'pin_change') {
     if (!req.targetPartnerId || !req.newPinSalt || !req.newPinHash) {
       throw new Error('Invalid PIN change payload.');
@@ -1798,11 +1797,6 @@ export async function approveSecurityRequest(
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     });
-    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === req.targetPartnerId
-        ? { ...p, pinSalt: req.newPinSalt!, pinHash: req.newPinHash!, updatedBy: uid }
-        : p,
-    );
   } else if (req.type === 'pattern_set') {
     if (!req.targetPartnerId || !req.newPatternSalt || !req.newPatternHash) {
       throw new Error('Invalid pattern payload.');
@@ -1814,17 +1808,6 @@ export async function approveSecurityRequest(
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     });
-    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === req.targetPartnerId
-        ? {
-            ...p,
-            patternSalt: req.newPatternSalt!,
-            patternHash: req.newPatternHash!,
-            hasPattern: true,
-            updatedBy: uid,
-          }
-        : p,
-    );
   } else if (req.type === 'pattern_clear') {
     if (!req.targetPartnerId) {
       throw new Error('Invalid target partner.');
@@ -1836,18 +1819,13 @@ export async function approveSecurityRequest(
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     });
-    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
-      p.partnerId === req.targetPartnerId
-        ? { ...p, patternSalt: '', patternHash: '', hasPattern: false, updatedBy: uid }
-        : p,
-    );
   } else if (req.type === 'product_create') {
     const parsed = JSON.parse(req.payloadJson || '{}') as ProductInput;
     const id = slugifyProductId(parsed.name || '');
     if (!VALID_ID_REGEX.test(id) || id.length > SCHEMA_BOUNDS.maxProductId) {
       throw new Error('Invalid product name in request.');
     }
-    const productPayload = {
+    batch.set(doc(db, 'products', id), {
       id,
       name: clampString(parsed.name || '', SCHEMA_BOUNDS.maxName),
       nameBn: clampString(parsed.nameBn || '', SCHEMA_BOUNDS.maxName),
@@ -1856,20 +1834,18 @@ export async function approveSecurityRequest(
       isActive: Boolean(parsed.isActive),
       sortOrder: sanitizeInt(Number(parsed.sortOrder) || 10, 0, SCHEMA_BOUNDS.maxSortOrder),
       createdBy: uid,
+      createdByName: clampString(req.requestedByName || superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+      createdByRole: 'partner' as EntryCreatorRole,
       updatedBy: uid,
+      updatedByName: clampString(superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+      updatedByRole: 'super_admin' as EntryCreatorRole,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    batch.set(doc(db, 'products', id), productPayload);
-    const created: Product = { ...productPayload, createdAt: null, updatedAt: null };
-    updatedCachedProducts = [
-      ...loadOfflineSnapshot().products.filter((p) => p.id !== id),
-      created,
-    ].sort((a, b) => a.sortOrder - b.sortOrder);
+    });
   } else if (req.type === 'product_update') {
     if (!req.targetProductId) throw new Error('Missing product ID.');
     const parsed = JSON.parse(req.payloadJson || '{}') as ProductInput;
-    const patch = {
+    batch.update(doc(db, 'products', req.targetProductId), {
       name: clampString(parsed.name || '', SCHEMA_BOUNDS.maxName),
       nameBn: clampString(parsed.nameBn || '', SCHEMA_BOUNDS.maxName),
       category: clampString(parsed.category || 'Other', SCHEMA_BOUNDS.maxCategory),
@@ -1877,32 +1853,23 @@ export async function approveSecurityRequest(
       isActive: Boolean(parsed.isActive),
       sortOrder: sanitizeInt(Number(parsed.sortOrder) || 10, 0, SCHEMA_BOUNDS.maxSortOrder),
       updatedBy: uid,
-    };
-    batch.update(doc(db, 'products', req.targetProductId), {
-      ...patch,
+      updatedByName: clampString(superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+      updatedByRole: 'super_admin' as EntryCreatorRole,
       updatedAt: serverTimestamp(),
     });
-    updatedCachedProducts = loadOfflineSnapshot()
-      .products.map((p) => (p.id === req.targetProductId ? { ...p, ...patch } : p))
-      .sort((a, b) => a.sortOrder - b.sortOrder);
   } else if (req.type === 'product_toggle') {
     if (!req.targetProductId) throw new Error('Missing product ID.');
     const parsed = JSON.parse(req.payloadJson || '{}') as { isActive?: boolean };
-    const nextActive = Boolean(parsed.isActive);
     batch.update(doc(db, 'products', req.targetProductId), {
-      isActive: nextActive,
+      isActive: Boolean(parsed.isActive),
       updatedBy: uid,
+      updatedByName: clampString(superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+      updatedByRole: 'super_admin' as EntryCreatorRole,
       updatedAt: serverTimestamp(),
     });
-    updatedCachedProducts = loadOfflineSnapshot().products.map((p) =>
-      p.id === req.targetProductId ? { ...p, isActive: nextActive, updatedBy: uid } : p,
-    );
   } else if (req.type === 'product_delete') {
     if (!req.targetProductId) throw new Error('Missing product ID.');
     batch.delete(doc(db, 'products', req.targetProductId));
-    updatedCachedProducts = loadOfflineSnapshot().products.filter(
-      (p) => p.id !== req.targetProductId,
-    );
   }
 
   batch.update(reqRef, {
@@ -1916,23 +1883,6 @@ export async function approveSecurityRequest(
 
   try {
     const { syncedNow } = await withOfflineGrace(batch.commit());
-    const cachedRequests = loadOfflineSnapshot().approvalRequests.map((item) =>
-      item.id === req.id
-        ? {
-            ...item,
-            status: 'approved' as const,
-            decisionNote: cleanNote,
-            decidedByName: superAdmin.displayName,
-            decidedAtMs,
-            updatedBy: uid,
-          }
-        : item,
-    );
-    saveOfflineSnapshot({
-      approvalRequests: cachedRequests,
-      ...(updatedCachedPartners ? { partners: updatedCachedPartners } : {}),
-      ...(updatedCachedProducts ? { products: updatedCachedProducts } : {}),
-    });
     return { syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `securityRequests/${req.id}`);
@@ -1961,19 +1911,6 @@ export async function rejectSecurityRequest(
         updatedAt: serverTimestamp(),
       }),
     );
-    const cachedRequests = loadOfflineSnapshot().approvalRequests.map((item) =>
-      item.id === req.id
-        ? {
-            ...item,
-            status: 'rejected' as const,
-            decisionNote: cleanNote,
-            decidedByName: superAdmin.displayName,
-            decidedAtMs,
-            updatedBy: uid,
-          }
-        : item,
-    );
-    saveOfflineSnapshot({ approvalRequests: cachedRequests });
     return { syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `securityRequests/${req.id}`);

@@ -46,25 +46,40 @@ setPersistence(auth, browserLocalPersistence).catch(() => {});
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export async function ensurePartnerCloudSession(): Promise<{
+export interface PartnerCloudSessionResult {
   connected: boolean;
   providerBlocked: boolean;
-}> {
+  errorCode: string;
+  errorMessage: string;
+}
+
+export async function ensurePartnerCloudSession(): Promise<PartnerCloudSessionResult> {
   if (auth.currentUser) {
-    return { connected: true, providerBlocked: false };
+    return { connected: true, providerBlocked: false, errorCode: '', errorMessage: '' };
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { connected: false, providerBlocked: false };
+    return {
+      connected: false,
+      providerBlocked: false,
+      errorCode: 'offline',
+      errorMessage: 'Device is offline. Please connect to the internet to sign in to the central database.',
+    };
   }
   try {
     await signInAnonymously(auth);
-    return { connected: true, providerBlocked: false };
+    return { connected: true, providerBlocked: false, errorCode: '', errorMessage: '' };
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
+    const code = (err as { code?: string })?.code || 'auth/unknown';
+    const message = err instanceof Error ? err.message : String(err);
     const providerBlocked =
       code === 'auth/operation-not-allowed' ||
       code === 'auth/admin-restricted-operation';
-    return { connected: false, providerBlocked };
+    return {
+      connected: false,
+      providerBlocked,
+      errorCode: code,
+      errorMessage: message,
+    };
   }
 }
 
@@ -121,6 +136,7 @@ export async function testConnection(): Promise<boolean> {
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
 export function isUnauthorizedDomainError(error: unknown): boolean {
   if (!error) return false;
@@ -135,6 +151,16 @@ export function extractFriendlyErrorMessage(error: unknown, fallback: string): s
   if (code === 'auth/unauthorized-domain' || error.message.includes('auth/unauthorized-domain')) {
     return 'auth/unauthorized-domain';
   }
+  if (
+    code === 'auth/operation-not-allowed' ||
+    code === 'auth/admin-restricted-operation' ||
+    error.message.includes('CLOUD_AUTH_PROVIDER_DISABLED')
+  ) {
+    return 'Central database sync requires Anonymous Sign-In to be enabled in Firebase Console (Authentication → Sign-in method → Anonymous → Enable). Entry was NOT saved.';
+  }
+  if (error.message.includes('CLOUD_SESSION_REQUIRED')) {
+    return 'Not connected to the central database. Please check your internet connection or ask the Super Admin to enable Anonymous Sign-In in Firebase Console. Entry was NOT saved.';
+  }
   if (code === 'auth/popup-blocked' || error.message.includes('auth/popup-blocked')) {
     return 'Browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
   }
@@ -148,7 +174,7 @@ export function extractFriendlyErrorMessage(error: unknown, fallback: string): s
         return `Firestore quota exceeded for today. Quota resets at midnight Pacific time. (${parsed.error})`;
       }
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Permission denied. Please verify you are signed in with an authorized account.';
+        return 'Permission denied by central database rules. Entry was NOT saved. Please verify connection and rules.';
       }
       return parsed.error;
     }

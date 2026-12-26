@@ -9,6 +9,7 @@ import {
   Sun,
   Sunset,
   TrendingUp,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
 import {
@@ -25,12 +26,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type {
-  DailySale,
-  ExpenseRecord,
-  Language,
-  PartnerDrawing,
-  SaleLineItem,
+import {
+  getOrderItems,
+  type DailySale,
+  type ExpenseRecord,
+  type Language,
+  type PartnerDrawing,
+  type PosOrder,
+  type SaleLineItem,
 } from '@/src/types';
 import {
   formatBDT,
@@ -58,6 +61,7 @@ import { GlassIcon } from './GlassIcon';
 interface DashboardViewProps {
   lang: Language;
   sales: DailySale[];
+  orders?: PosOrder[];
   expenses: ExpenseRecord[];
   drawings: PartnerDrawing[];
   currentMonthItems: SaleLineItem[];
@@ -71,6 +75,7 @@ interface DashboardViewProps {
 export function DashboardView({
   lang,
   sales,
+  orders = [],
   expenses,
   drawings,
   currentMonthItems,
@@ -143,6 +148,51 @@ export function DashboardView({
   }));
 
   const recentSales = sales.slice(0, 7);
+
+  const recentActivity = useMemo(() => {
+    type ActivityRow = {
+      key: string;
+      kind: 'order' | 'expense';
+      dateKey: string;
+      title: string;
+      amount: number;
+      addedBy: string;
+      sortScore: number;
+    };
+    const items: ActivityRow[] = [];
+    for (const o of orders.slice(0, 12)) {
+      const ordItems = getOrderItems(o);
+      const summaryName = ordItems
+        .map((it) => `${getDisplayProductName(it, lang)} ×${it.quantity}`)
+        .join(', ');
+      items.push({
+        key: `ord-${o.id}`,
+        kind: 'order',
+        dateKey: o.dateKey,
+        title: `#${o.orderNumber} · ${summaryName}`,
+        amount: o.subtotal,
+        addedBy: o.createdByName || o.partnerName || '',
+        sortScore: o.createdAtMs || 0,
+      });
+    }
+    for (const e of expenses.slice(0, 12)) {
+      const approxMs = Date.parse(`${e.dateKey}T12:00:00Z`) || 0;
+      const tsMs =
+        e.createdAt && typeof (e.createdAt as { toMillis?: () => number }).toMillis === 'function'
+          ? (e.createdAt as { toMillis: () => number }).toMillis()
+          : approxMs;
+      items.push({
+        key: `exp-${e.id}`,
+        kind: 'expense',
+        dateKey: e.dateKey,
+        title: e.title,
+        amount: e.amount,
+        addedBy: e.createdByName || e.partnerName || '',
+        sortScore: tsMs,
+      });
+    }
+    return items.sort((a, b) => b.sortScore - a.sortScore).slice(0, 8);
+  }, [orders, expenses, lang]);
 
   if (loading) {
     return (
@@ -530,6 +580,62 @@ export function DashboardView({
             </div>
           </section>
 
+          {/* Recent Live Activity (Who added what) */}
+          {recentActivity.length > 0 && (
+            <section className="glass-card rounded-3xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#143D2B]/10 flex items-center justify-between gap-2">
+                <h3 className="font-display text-base font-semibold text-[#143D2B]">
+                  {t.liveActivityTitle}
+                </h3>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#143D2B]">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  {t.liveSyncedLabel}
+                </span>
+              </div>
+              <div className="divide-y divide-[#143D2B]/8">
+                {recentActivity.map((row) => (
+                  <div
+                    key={row.key}
+                    onClick={() =>
+                      row.kind === 'order' ? onGoToEntry(row.dateKey) : onGoToExpenses()
+                    }
+                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/45 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#1A2921] truncate">{row.title}</p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#52645A]">
+                        <span className="font-mono tabular-nums">{formatDateDisplay(row.dateKey)}</span>
+                        <span>·</span>
+                        <span className={row.kind === 'order' ? 'text-[#143D2B] font-semibold' : 'text-red-700 font-semibold'}>
+                          {row.kind === 'order'
+                            ? lang === 'bn' ? 'অর্ডার' : 'Sale'
+                            : lang === 'bn' ? 'খরচ' : 'Expense'}
+                        </span>
+                        {row.addedBy && (
+                          <>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1 font-medium text-[#143D2B]">
+                              <UserCheck className="w-3 h-3 shrink-0" />
+                              {t.addedBy}: {row.addedBy}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono text-sm font-bold tabular-nums shrink-0 ${
+                        row.kind === 'order' ? 'text-[#143D2B]' : 'text-red-700'
+                      }`}
+                    >
+                      {row.kind === 'order' ? '+' : '−'}
+                      {formatBDT(row.amount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Recent Sales & Profit Days */}
           <section className="glass-card rounded-3xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#143D2B]/10 flex items-center justify-between">
@@ -557,14 +663,23 @@ export function DashboardView({
                   {recentSales.map((s) => {
                     const dayExp = expByDate.get(s.dateKey) || 0;
                     const dayProfit = s.totalRevenue - dayExp;
+                    const creator = s.updatedByName || s.createdByName || '';
                     return (
                       <tr
                         key={s.dateKey}
                         onClick={() => onGoToEntry(s.dateKey)}
                         className="hover:bg-white/45 transition-colors cursor-pointer"
                       >
-                        <td className="py-3.5 px-5 font-mono text-sm font-medium text-[#1A2921] tabular-nums">
-                          {formatDateDisplay(s.dateKey)}
+                        <td className="py-3.5 px-5">
+                          <span className="font-mono text-sm font-medium text-[#1A2921] tabular-nums">
+                            {formatDateDisplay(s.dateKey)}
+                          </span>
+                          {creator && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#52645A] sm:ml-2">
+                              <UserCheck className="w-3 h-3 shrink-0 text-[#143D2B]" />
+                              {t.addedBy}: {creator}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono text-[#143D2B] tabular-nums">
                           {formatBDT(s.totalRevenue)}
