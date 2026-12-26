@@ -57,6 +57,7 @@
         "timezone": { "type": "string", "enum": ["Asia/Dhaka"] },
         "menuSeeded": { "type": "boolean" },
         "partnersSeeded": { "type": "boolean" },
+        "partnerDefaultPinsV2": { "type": "boolean" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -215,6 +216,44 @@
         "partnerId", "partnerName", "createdAtMs", "createdBy", "updatedBy",
         "createdAt", "updatedAt"
       ]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Pending change request submitted by partners requiring Super Admin (Sakibul Islam Sabbir) approval before taking effect. Stores only salted PBKDF2 hashes for credential changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": {
+          "type": "string",
+          "enum": ["pin_change", "pattern_set", "pattern_clear", "product_create", "product_update", "product_toggle", "product_delete"]
+        },
+        "targetPartnerId": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "targetPartnerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "targetProductId": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "requestedByPartnerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "summaryEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "summaryBn": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "newPinSalt": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "newPinHash": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "newPatternSalt": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "newPatternHash": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "payloadJson": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "decisionNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "decidedByName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdAtMs": { "type": "number" },
+        "decidedAtMs": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "type", "targetPartnerId", "targetPartnerName",
+        "requestedByPartnerId", "requestedByName", "summaryEn", "summaryBn",
+        "status", "createdAtMs", "createdBy", "updatedBy", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -257,6 +296,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PosOrder" },
       "description": "Individual POS orders for order-level tracking, history preview, and thermal label printing."
+    },
+    "/securityRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Pending partner credential and catalog change requests awaiting Super Admin approval."
     }
   }
 }

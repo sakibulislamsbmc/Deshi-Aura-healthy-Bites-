@@ -63,7 +63,21 @@ export const EXPENSE_CATEGORIES: Array<{
 
 export type PartnerRole = 'owner' | 'partner';
 
+export type PartnerAuthMethod = 'google' | 'password_pin' | 'pattern_lock';
+
 export const BOOTSTRAPPED_OWNER_EMAIL = 'sakibulislamsbmc@gmail.com';
+
+export function getPartnerAuthMethods(partner: Pick<PartnerProfile, 'partnerId' | 'role'>): PartnerAuthMethod[] {
+  if (partner.role === 'owner' || partner.partnerId === 'sakibul') {
+    return ['google'];
+  }
+  return ['password_pin', 'pattern_lock'];
+}
+
+export function isSuperAdminPartner(partner: Pick<PartnerProfile, 'partnerId' | 'role'> | null | undefined): boolean {
+  if (!partner) return false;
+  return partner.role === 'owner' || partner.partnerId === 'sakibul';
+}
 
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const VALID_DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -139,7 +153,46 @@ export interface ShopSettings {
   timezone: 'Asia/Dhaka';
   menuSeeded: boolean;
   partnersSeeded?: boolean;
+  partnerDefaultPinsV2?: boolean;
   updatedBy: string;
+  updatedAt?: Timestamp | null;
+}
+
+export type ApprovalRequestType =
+  | 'pin_change'
+  | 'pattern_set'
+  | 'pattern_clear'
+  | 'product_create'
+  | 'product_update'
+  | 'product_toggle'
+  | 'product_delete';
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ApprovalRequest {
+  id: string;
+  type: ApprovalRequestType;
+  targetPartnerId: string;
+  targetPartnerName: string;
+  targetProductId?: string;
+  requestedByPartnerId: string;
+  requestedByName: string;
+  summaryEn: string;
+  summaryBn: string;
+  /** Only salted PBKDF2 hashes — never plaintext PINs or patterns */
+  newPinSalt?: string;
+  newPinHash?: string;
+  newPatternSalt?: string;
+  newPatternHash?: string;
+  payloadJson?: string;
+  status: ApprovalStatus;
+  decisionNote?: string;
+  decidedByName?: string;
+  createdAtMs: number;
+  decidedAtMs?: number;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
 
@@ -430,8 +483,8 @@ export const INITIAL_PARTNERS_SEED: Array<{
     displayName: 'Rumman Chaudhary',
     role: 'partner',
     titleBn: 'দ্বিতীয় অ্যাডমিন',
-    pinSalt: 'c4e92b17f6038a5d21e8c74b90a35f62',
-    pinHash: '74b4f4eced80fd34ea3536f56dc20817ef841d61b87b9f2438e0ea28fcf3e881',
+    pinSalt: '69352a24e60950c70b9d00a2b30f348d',
+    pinHash: 'f4e54737b0926738af8e8bd47c45f41950d4ef0aca05feb01eabd121c9813896',
     sortOrder: 2,
   },
   {
@@ -439,8 +492,8 @@ export const INITIAL_PARTNERS_SEED: Array<{
     displayName: 'Jannatul Fardous Liza',
     role: 'partner',
     titleBn: 'তৃতীয় অ্যাডমিন',
-    pinSalt: '8d12f6c5a93e407b5c82d1e9f3a64b08',
-    pinHash: '06b8f923482e7fb19fb240da129d92dfc9da3d1384c9d51de11c7b34f4e38d40',
+    pinSalt: '7f3dabca32a81a71902076629f6f5a94',
+    pinHash: '2eb471631384bf85270386d42348b67d543fae684c1c3aa6c7e82bebbbf56853',
     sortOrder: 3,
   },
 ];

@@ -53,22 +53,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedOwner()
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
-        || isAuthorizedEmail();
+      return isBootstrappedOwner();
     }
 
     function isOwnerAdmin() {
-      return isBootstrappedOwner()
-        || (
-          isVerifiedUser()
-          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner'
-        )
-        || (
-          isAuthorizedEmail()
-          && get(/databases/$(database)/documents/authorizedEmails/$(request.auth.token.email.lower())).data.role == 'owner'
-        );
+      return isBootstrappedOwner();
     }
 
     // ------------------------------------------------------------------
@@ -121,12 +110,13 @@ service cloud.firestore {
 
     function isValidShopSettings(data) {
       return data.keys().hasAll(['brandName', 'currency', 'timezone', 'menuSeeded', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['brandName', 'currency', 'timezone', 'menuSeeded', 'partnersSeeded', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'currency', 'timezone', 'menuSeeded', 'partnersSeeded', 'partnerDefaultPinsV2', 'updatedBy', 'updatedAt'])
         && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 100
         && data.currency == 'BDT'
         && data.timezone == 'Asia/Dhaka'
         && data.menuSeeded is bool
         && (!('partnersSeeded' in data) || data.partnersSeeded is bool)
+        && (!('partnerDefaultPinsV2' in data) || data.partnerDefaultPinsV2 is bool)
         && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
         && data.updatedAt is timestamp;
     }
@@ -314,6 +304,55 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidApprovalType(t) {
+      return t in [
+        'pin_change', 'pattern_set', 'pattern_clear',
+        'product_create', 'product_update', 'product_toggle', 'product_delete'
+      ];
+    }
+
+    function isValidApprovalStatus(s) {
+      return s in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidApprovalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'type', 'targetPartnerId', 'targetPartnerName',
+          'requestedByPartnerId', 'requestedByName', 'summaryEn', 'summaryBn',
+          'status', 'createdAtMs', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'type', 'targetPartnerId', 'targetPartnerName', 'targetProductId',
+          'requestedByPartnerId', 'requestedByName', 'summaryEn', 'summaryBn',
+          'newPinSalt', 'newPinHash', 'newPatternSalt', 'newPatternHash',
+          'payloadJson', 'status', 'decisionNote', 'decidedByName',
+          'createdAtMs', 'decidedAtMs', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidProductId(data.id)
+        && isValidApprovalType(data.type)
+        && data.targetPartnerId is string && data.targetPartnerId.size() <= 64
+        && data.targetPartnerName is string && data.targetPartnerName.size() <= 100
+        && (!('targetProductId' in data) || (data.targetProductId is string && data.targetProductId.size() <= 64))
+        && isValidProductId(data.requestedByPartnerId)
+        && data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 100
+        && data.summaryEn is string && data.summaryEn.size() >= 1 && data.summaryEn.size() <= 200
+        && data.summaryBn is string && data.summaryBn.size() >= 1 && data.summaryBn.size() <= 240
+        && (!('newPinSalt' in data) || (data.newPinSalt is string && data.newPinSalt.size() <= 128))
+        && (!('newPinHash' in data) || (data.newPinHash is string && data.newPinHash.size() <= 128))
+        && (!('newPatternSalt' in data) || (data.newPatternSalt is string && data.newPatternSalt.size() <= 128))
+        && (!('newPatternHash' in data) || (data.newPatternHash is string && data.newPatternHash.size() <= 128))
+        && (!('payloadJson' in data) || (data.payloadJson is string && data.payloadJson.size() <= 1500))
+        && isValidApprovalStatus(data.status)
+        && (!('decisionNote' in data) || (data.decisionNote is string && data.decisionNote.size() <= 240))
+        && (!('decidedByName' in data) || (data.decidedByName is string && data.decidedByName.size() <= 100))
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && (!('decidedAtMs' in data) || (data.decidedAtMs is number && data.decidedAtMs >= 0))
+        && isValidId(data.createdBy)
+        && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // /admins/{uid}
     // ------------------------------------------------------------------
@@ -396,7 +435,7 @@ service cloud.firestore {
         && settingId == 'shop'
         && isValidShopSettings(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'menuSeeded', 'partnersSeeded', 'updatedBy', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['brandName', 'menuSeeded', 'partnersSeeded', 'partnerDefaultPinsV2', 'updatedBy', 'updatedAt'])
         && isAdmin();
       allow delete: if false;
     }
@@ -553,6 +592,34 @@ service cloud.firestore {
         && isAdmin();
       allow update: if false;
       allow delete: if isValidProductId(orderId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // /securityRequests/{requestId} — Partner Approval Requests Queue
+    // ------------------------------------------------------------------
+    match /securityRequests/{requestId} {
+      allow get: if isValidProductId(requestId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidProductId(requestId)
+        && isValidApprovalRequest(incoming())
+        && incoming().id == requestId
+        && incoming().status == 'pending'
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidProductId(requestId)
+        && isValidApprovalRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'decisionNote', 'decidedByName', 'decidedAtMs', 'updatedBy', 'updatedAt'
+        ])
+        && isOwnerAdmin();
+      allow delete: if isValidProductId(requestId) && isOwnerAdmin();
     }
   }
 }

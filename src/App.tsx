@@ -19,17 +19,20 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type {
-  ActivePartnerSession,
-  AppView,
-  DailySale,
-  ExpenseRecord,
-  Language,
-  PartnerDrawing,
-  PartnerProfile,
-  PosOrder,
-  Product,
-  SaleLineItem,
+import {
+  BOOTSTRAPPED_OWNER_EMAIL,
+  isSuperAdminPartner,
+  type ActivePartnerSession,
+  type AppView,
+  type ApprovalRequest,
+  type DailySale,
+  type ExpenseRecord,
+  type Language,
+  type PartnerDrawing,
+  type PartnerProfile,
+  type PosOrder,
+  type Product,
+  type SaleLineItem,
 } from '@/src/types';
 import {
   auth,
@@ -40,6 +43,7 @@ import {
 import {
   checkIsAuthorizedAdmin,
   ensureInitialWorkspaceSeeded,
+  fetchApprovalRequests,
   fetchDailySales,
   fetchDrawings,
   fetchExpenses,
@@ -100,6 +104,7 @@ function AppShell() {
   const [orders, setOrders] = useState<PosOrder[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [drawings, setDrawings] = useState<PartnerDrawing[]>([]);
+  const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>([]);
   const [currentMonthItems, setCurrentMonthItems] = useState<SaleLineItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
@@ -150,6 +155,7 @@ function AppShell() {
       if (snap.orders.length > 0) setOrders(snap.orders);
       if (snap.expenses.length > 0) setExpenses(snap.expenses);
       if (snap.drawings.length > 0) setDrawings(snap.drawings);
+      if (snap.approvalRequests.length > 0) setApprovalRequests(snap.approvalRequests);
       setAuthReady(true);
     }
 
@@ -173,6 +179,7 @@ function AppShell() {
         setOrders([]);
         setExpenses([]);
         setDrawings([]);
+        setApprovalRequests([]);
         setCurrentMonthItems([]);
         setAuthReady(true);
         return;
@@ -231,6 +238,7 @@ function AppShell() {
         loadedOrders,
         loadedExpenses,
         loadedDrawings,
+        loadedApprovals,
         loadedMonthItems,
       ] = await Promise.all([
         fetchPartners(),
@@ -239,6 +247,7 @@ function AppShell() {
         fetchOrders(1000),
         fetchExpenses(1000),
         fetchDrawings(500),
+        fetchApprovalRequests(200),
         fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
       ]);
 
@@ -248,6 +257,7 @@ function AppShell() {
       setOrders(loadedOrders);
       setExpenses(loadedExpenses);
       setDrawings(loadedDrawings);
+      setApprovalRequests(loadedApprovals);
       setCurrentMonthItems(loadedMonthItems);
     } catch (err) {
       notify('error', extractFriendlyErrorMessage(err, t.errorLoad));
@@ -275,22 +285,35 @@ function AppShell() {
     setDrawings(loadedDrawings);
   }, []);
 
+  const refreshApprovals = useCallback(async () => {
+    const loaded = await fetchApprovalRequests(200);
+    setApprovalRequests(loaded);
+  }, []);
+
   const refreshAllMetrics = useCallback(async () => {
     const today = getDhakaToday();
     const [y, m] = today.split('-').map(Number);
     const curMonth = getMonthRange(y, m);
-    const [loadedSales, loadedOrders, loadedExpenses, loadedDrawings, loadedMonthItems] =
-      await Promise.all([
-        fetchDailySales(400),
-        fetchOrders(1000),
-        fetchExpenses(1000),
-        fetchDrawings(500),
-        fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
-      ]);
+    const [
+      loadedSales,
+      loadedOrders,
+      loadedExpenses,
+      loadedDrawings,
+      loadedApprovals,
+      loadedMonthItems,
+    ] = await Promise.all([
+      fetchDailySales(400),
+      fetchOrders(1000),
+      fetchExpenses(1000),
+      fetchDrawings(500),
+      fetchApprovalRequests(200),
+      fetchLineItemsInRange(curMonth.start, curMonth.end, 1500),
+    ]);
     setSales(loadedSales);
     setOrders(loadedOrders);
     setExpenses(loadedExpenses);
     setDrawings(loadedDrawings);
+    setApprovalRequests(loadedApprovals);
     setCurrentMonthItems(loadedMonthItems);
   }, []);
 
@@ -397,6 +420,10 @@ function AppShell() {
   }
 
   const connectedEmail = user?.email ?? offlineBypassEmail;
+  const isGoogleSuperAdminVerified =
+    Boolean(connectedEmail) &&
+    connectedEmail?.trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase() &&
+    isAdmin;
 
   if (!user && !offlineBypassEmail) {
     return (
@@ -431,15 +458,22 @@ function AppShell() {
         lang={lang}
         partners={partners}
         loading={loadingData && partners.length === 0}
-        connectedEmail={connectedEmail}
+        googleEmail={connectedEmail}
+        isGoogleSuperAdminVerified={isGoogleSuperAdminVerified}
+        googleBusy={authBusy}
+        googleError={authError}
         onToggleLang={toggleLanguage}
-        onUnlock={(session) => setActivePartner(session)}
+        onGoogleSignIn={handleSignIn}
         onDisconnectGoogle={handleSignOut}
+        onUnlock={(session) => setActivePartner(session)}
       />
     );
   }
 
-  const isOwner = activePartner.role === 'owner';
+  const isOwner = isSuperAdminPartner(activePartner);
+  const pendingApprovalCount = isOwner
+    ? approvalRequests.filter((r) => r.status === 'pending').length
+    : 0;
 
   const sidebarItems: Array<{
     id: AppView;
@@ -499,7 +533,12 @@ function AppShell() {
                   tone={active ? 'frost' : item.tone}
                   size="xs"
                 />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left truncate">{item.label}</span>
+                {item.id === 'partners' && pendingApprovalCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#D96B27] text-white text-[11px] font-bold">
+                    {pendingApprovalCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -532,14 +571,16 @@ function AppShell() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full min-h-[34px] px-2 rounded-xl text-[11px] font-medium text-[#6B7B72] hover:text-red-700 hover:bg-red-50/60 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-3 h-3" />
-            <span>{t.signOut}</span>
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full min-h-[34px] px-2 rounded-xl text-[11px] font-medium text-[#6B7B72] hover:text-red-700 hover:bg-red-50/60 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>{t.signOut}</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -631,9 +672,11 @@ function AppShell() {
             <ProductsView
               lang={lang}
               isOwner={isOwner}
+              activePartner={activePartner}
               products={products}
               loading={loadingData}
               onRefresh={refreshProducts}
+              onRefreshApprovals={refreshApprovals}
               onNotify={notify}
             />
           )}
@@ -670,7 +713,10 @@ function AppShell() {
               activePartner={activePartner}
               partners={partners}
               drawings={drawings}
+              approvalRequests={approvalRequests}
               onRefreshPartners={refreshPartners}
+              onRefreshProducts={refreshProducts}
+              onRefreshApprovals={refreshApprovals}
               onLockApp={handleLockApp}
               onNotify={notify}
             />
@@ -721,13 +767,18 @@ function AppShell() {
                     }`}
                   >
                     <GlassIcon icon={item.icon} tone={active ? 'frost' : item.tone} size="xs" />
-                    <span>{item.label}</span>
+                    <span className="flex-1 text-left">{item.label}</span>
+                    {item.id === 'partners' && pendingApprovalCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#D96B27] text-white text-[11px] font-bold">
+                        {pendingApprovalCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            <div className="pt-2 border-t border-[#143D2B]/10 grid grid-cols-2 gap-2">
+            <div className={`pt-2 border-t border-[#143D2B]/10 grid gap-2 ${isOwner ? 'grid-cols-2' : 'grid-cols-1'}`}>
               <button
                 type="button"
                 onClick={handleLockApp}
@@ -736,14 +787,16 @@ function AppShell() {
                 <Lock className="w-3.5 h-3.5" />
                 <span>{lang === 'bn' ? 'অ্যাকাউন্ট বদল' : 'Switch Partner'}</span>
               </button>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="min-h-[44px] px-3 rounded-2xl bg-white/75 border border-white/85 text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{t.signOut}</span>
-              </button>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="min-h-[44px] px-3 rounded-2xl bg-white/75 border border-white/85 text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{t.signOut}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -793,11 +846,14 @@ function AppShell() {
             }`}
           >
             <span
-              className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+              className={`relative w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
                 moreActive || moreOpen ? 'btn-3d-forest text-white shadow-sm' : ''
               }`}
             >
               <MoreHorizontal className="w-4.5 h-4.5" strokeWidth={moreActive || moreOpen ? 2.4 : 1.9} />
+              {pendingApprovalCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#D96B27] ring-2 ring-white" />
+              )}
             </span>
             <span
               className={`text-[10px] leading-tight ${

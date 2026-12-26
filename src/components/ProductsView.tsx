@@ -14,12 +14,14 @@ import {
   INITIAL_HEALTHY_BITES_MENU,
   PRODUCT_CATEGORIES,
   SCHEMA_BOUNDS,
+  type ActivePartnerSession,
   type Language,
   type Product,
   type ProductInput,
 } from '@/src/types';
 import { formatBDT } from '@/src/lib/dates';
 import {
+  createApprovalRequest,
   createProduct,
   deleteProduct,
   seedDefaultMenuItems,
@@ -34,9 +36,11 @@ import { GlassIcon } from './GlassIcon';
 interface ProductsViewProps {
   lang: Language;
   isOwner: boolean;
+  activePartner: ActivePartnerSession;
   products: Product[];
   loading: boolean;
   onRefresh: () => Promise<void>;
+  onRefreshApprovals: () => Promise<void>;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -52,9 +56,11 @@ const EMPTY_FORM: ProductInput = {
 export function ProductsView({
   lang,
   isOwner,
+  activePartner,
   products,
   loading,
   onRefresh,
+  onRefreshApprovals,
   onNotify,
 }: ProductsViewProps) {
   const t = useTranslations(lang);
@@ -122,6 +128,27 @@ export function ProductsView({
     if (!form.name.trim()) return;
     setSaving(true);
     try {
+      if (!isOwner) {
+        await createApprovalRequest({
+          type: editing ? 'product_update' : 'product_create',
+          targetPartnerId: '',
+          targetPartnerName: '',
+          targetProductId: editing?.id || '',
+          requestedBy: activePartner,
+          summaryEn: editing
+            ? `Update product "${form.name.trim()}" (৳${form.price})`
+            : `Add product "${form.name.trim()}" (৳${form.price})`,
+          summaryBn: editing
+            ? `পণ্য সম্পাদনা: "${form.nameBn.trim() || form.name.trim()}" (৳${form.price})`
+            : `নতুন পণ্য যোগ: "${form.nameBn.trim() || form.name.trim()}" (৳${form.price})`,
+          payload: { ...form },
+        });
+        await onRefreshApprovals();
+        setModalOpen(false);
+        onNotify('success', t.approvalSentNotice);
+        return;
+      }
+
       if (editing) {
         await updateProduct(editing.id, form);
       } else {
@@ -140,6 +167,22 @@ export function ProductsView({
   async function handleToggleActive(product: Product) {
     setTogglingId(product.id);
     try {
+      if (!isOwner) {
+        const nextActive = !product.isActive;
+        await createApprovalRequest({
+          type: 'product_toggle',
+          targetPartnerId: '',
+          targetPartnerName: '',
+          targetProductId: product.id,
+          requestedBy: activePartner,
+          summaryEn: `${nextActive ? 'Activate' : 'Deactivate'} product "${product.name}"`,
+          summaryBn: `পণ্য ${nextActive ? 'সক্রিয়' : 'নিষ্ক্রিয়'} করার অনুরোধ: "${product.nameBn || product.name}"`,
+          payload: { isActive: nextActive },
+        });
+        await onRefreshApprovals();
+        onNotify('success', t.approvalSentNotice);
+        return;
+      }
       await toggleProductActive(product.id, !product.isActive);
       await onRefresh();
     } catch (err) {
@@ -153,6 +196,21 @@ export function ProductsView({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
+      if (!isOwner) {
+        await createApprovalRequest({
+          type: 'product_delete',
+          targetPartnerId: '',
+          targetPartnerName: '',
+          targetProductId: deleteTarget.id,
+          requestedBy: activePartner,
+          summaryEn: `Delete product "${deleteTarget.name}"`,
+          summaryBn: `পণ্য মুছে ফেলার অনুরোধ: "${deleteTarget.nameBn || deleteTarget.name}"`,
+        });
+        await onRefreshApprovals();
+        setDeleteTarget(null);
+        onNotify('success', t.approvalSentNotice);
+        return;
+      }
       await deleteProduct(deleteTarget.id);
       await onRefresh();
       setDeleteTarget(null);
@@ -190,29 +248,27 @@ export function ProductsView({
           </p>
         </div>
 
-        {isOwner && (
-          <div className="flex flex-wrap items-center gap-2.5">
-            {hasMissingDefaults && (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={handleSeedDefaults}
-                className="min-h-[44px] px-4 py-2 rounded-2xl glass-card text-[#143D2B] text-sm font-semibold hover:scale-[1.01] transition-all inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              >
-                {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <UtensilsCrossed className="w-4 h-4" />}
-                <span>{t.loadDefaultMenu}</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isOwner && hasMissingDefaults && (
             <button
               type="button"
-              onClick={openAddModal}
-              className="min-h-[44px] px-5 py-2 rounded-2xl btn-3d-forest text-white text-sm font-semibold transition-all inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              disabled={seeding}
+              onClick={handleSeedDefaults}
+              className="min-h-[44px] px-4 py-2 rounded-2xl glass-card text-[#143D2B] text-sm font-semibold hover:scale-[1.01] transition-all inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
-              <Plus className="w-4 h-4" />
-              <span>{t.addProduct}</span>
+              {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <UtensilsCrossed className="w-4 h-4" />}
+              <span>{t.loadDefaultMenu}</span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="min-h-[44px] px-5 py-2 rounded-2xl btn-3d-forest text-white text-sm font-semibold transition-all inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t.addProduct}</span>
+          </button>
+        </div>
       </section>
 
       {!isOwner && (
@@ -298,7 +354,7 @@ export function ProductsView({
                   <th className="py-3.5 px-4 hidden sm:table-cell">{t.category}</th>
                   <th className="py-3.5 px-4 text-right">{t.unitPrice}</th>
                   <th className="py-3.5 px-4 hidden md:table-cell">Status</th>
-                  {isOwner && <th className="py-3.5 px-5 text-right">{t.actions}</th>}
+                  <th className="py-3.5 px-5 text-right">{t.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#143D2B]/6">
@@ -333,40 +389,38 @@ export function ProductsView({
                           {product.isActive ? t.statusActive : t.statusInactive}
                         </span>
                       </td>
-                      {isOwner && (
-                        <td className="py-3.5 px-5">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              disabled={togglingId === product.id}
-                              onClick={() => handleToggleActive(product)}
-                              title={product.isActive ? t.deactivate : t.activate}
-                              aria-label={product.isActive ? `Deactivate ${product.name}` : `Activate ${product.name}`}
-                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <Power className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(product)}
-                              title={t.edit}
-                              aria-label={`Edit ${product.name}`}
-                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-white text-[#1A2921] flex items-center justify-center transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(product)}
-                              title={t.delete}
-                              aria-label={`Delete ${product.name}`}
-                              className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
-                      )}
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={togglingId === product.id}
+                            onClick={() => handleToggleActive(product)}
+                            title={product.isActive ? t.deactivate : t.activate}
+                            aria-label={product.isActive ? `Deactivate ${product.name}` : `Activate ${product.name}`}
+                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-[#EBF2EE] text-[#143D2B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Power className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(product)}
+                            title={t.edit}
+                            aria-label={`Edit ${product.name}`}
+                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-white text-[#1A2921] flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(product)}
+                            title={t.delete}
+                            aria-label={`Delete ${product.name}`}
+                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white/70 border border-white/85 shadow-xs hover:bg-red-50 text-red-700 flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}

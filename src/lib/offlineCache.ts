@@ -1,4 +1,5 @@
 import type {
+  ApprovalRequest,
   DailySale,
   ExpenseRecord,
   PartnerDrawing,
@@ -19,6 +20,7 @@ export interface OfflineSnapshot {
   orders: PosOrder[];
   expenses: ExpenseRecord[];
   drawings: PartnerDrawing[];
+  approvalRequests: ApprovalRequest[];
   lineItemsByDate: Record<string, SaleLineItem[]>;
   updatedAt: number;
 }
@@ -30,6 +32,7 @@ const EMPTY_SNAPSHOT: OfflineSnapshot = {
   orders: [],
   expenses: [],
   drawings: [],
+  approvalRequests: [],
   lineItemsByDate: {},
   updatedAt: 0,
 };
@@ -46,6 +49,7 @@ export function loadOfflineSnapshot(): OfflineSnapshot {
       orders: Array.isArray(parsed.orders) ? parsed.orders : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       drawings: Array.isArray(parsed.drawings) ? parsed.drawings : [],
+      approvalRequests: Array.isArray(parsed.approvalRequests) ? parsed.approvalRequests : [],
       lineItemsByDate:
         parsed.lineItemsByDate && typeof parsed.lineItemsByDate === 'object'
           ? parsed.lineItemsByDate

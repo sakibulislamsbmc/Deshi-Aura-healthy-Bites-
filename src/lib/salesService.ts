@@ -23,6 +23,8 @@ import {
   VALID_DATE_KEY_REGEX,
   VALID_ID_REGEX,
   type ActivePartnerSession,
+  type ApprovalRequest,
+  type ApprovalRequestType,
   type AuthorizedEmail,
   type DailySale,
   type DrawingInput,
@@ -88,41 +90,15 @@ export function makeShiftItemDocId(shift: SaleShift, productId: string): string 
   return raw.slice(0, SCHEMA_BOUNDS.maxProductId);
 }
 
-/** Checks if the signed-in verified user is authorized as owner or partner email */
+/** Checks if the signed-in verified Google account is strictly the Super Admin */
 export async function checkIsAuthorizedAdmin(
-  uid: string,
+  _uid: string,
   email: string | null,
   emailVerified: boolean,
 ): Promise<boolean> {
   if (!emailVerified) return false;
   const lowerEmail = (email || '').trim().toLowerCase();
-  if (lowerEmail === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase()) {
-    return true;
-  }
-
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    // Allow already-connected offline devices to open from cached local data
-    return true;
-  }
-
-  try {
-    const adminSnap = await getDoc(doc(db, 'admins', uid));
-    if (adminSnap.exists()) return true;
-  } catch (error) {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
-    handleFirestoreError(error, OperationType.GET, `admins/${uid}`);
-  }
-
-  if (lowerEmail) {
-    try {
-      const emailSnap = await getDoc(doc(db, 'authorizedEmails', lowerEmail));
-      if (emailSnap.exists()) return true;
-    } catch (error) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
-      handleFirestoreError(error, OperationType.GET, `authorizedEmails/${lowerEmail}`);
-    }
-  }
-  return false;
+  return lowerEmail === BOOTSTRAPPED_OWNER_EMAIL.toLowerCase();
 }
 
 /**
@@ -141,8 +117,9 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
     const data = snap.exists() ? snap.data() : null;
     const menuDone = data?.menuSeeded === true;
     const partnersDone = data?.partnersSeeded === true;
+    const partnerPinsV2Done = data?.partnerDefaultPinsV2 === true;
 
-    if (menuDone && partnersDone) return;
+    if (menuDone && partnersDone && partnerPinsV2Done) return;
 
     const batch = writeBatch(db);
 
@@ -167,7 +144,7 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
       }
     }
 
-    if (!partnersDone) {
+    if (!partnersDone || !partnerPinsV2Done) {
       for (const p of INITIAL_PARTNERS_SEED) {
         const pRef = doc(db, 'partners', p.partnerId);
         const existingP = await getDoc(pRef);
@@ -187,6 +164,14 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
             updatedBy: uid,
             updatedAt: serverTimestamp(),
           });
+        } else if (!partnerPinsV2Done && p.role === 'partner') {
+          // One-time migration applying precomputed salted PBKDF2 hashes (zero plaintext)
+          batch.update(pRef, {
+            pinSalt: p.pinSalt,
+            pinHash: p.pinHash,
+            updatedBy: uid,
+            updatedAt: serverTimestamp(),
+          });
         }
       }
     }
@@ -197,6 +182,7 @@ export async function ensureInitialWorkspaceSeeded(): Promise<void> {
       timezone: 'Asia/Dhaka',
       menuSeeded: true,
       partnersSeeded: true,
+      partnerDefaultPinsV2: true,
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     });
@@ -1549,5 +1535,314 @@ export async function deletePosOrder(params: {
     return { summary: nextSummary, items: nextItems, syncedNow };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `orders/${order.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Super Admin Approval Requests Queue (/securityRequests/{requestId})
+// ---------------------------------------------------------------------------
+export async function fetchApprovalRequests(maxDocs = 200): Promise<ApprovalRequest[]> {
+  try {
+    const q = query(
+      collection(db, 'securityRequests'),
+      orderBy('createdAtMs', 'desc'),
+      limit(maxDocs),
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => d.data() as ApprovalRequest);
+    saveOfflineSnapshot({ approvalRequests: list });
+    return list;
+  } catch {
+    return loadOfflineSnapshot().approvalRequests;
+  }
+}
+
+export async function createApprovalRequest(params: {
+  type: ApprovalRequestType;
+  targetPartnerId: string;
+  targetPartnerName: string;
+  targetProductId?: string;
+  requestedBy: ActivePartnerSession;
+  summaryEn: string;
+  summaryBn: string;
+  newPinPlain?: string;
+  newPatternNodes?: number[];
+  payload?: Record<string, unknown>;
+}): Promise<{ request: ApprovalRequest; syncedNow: boolean }> {
+  const uid = requireVerifiedUid();
+  const id = makeShortId('req');
+  const createdAtMs = Date.now();
+
+  // Hash credentials immediately client-side — never store plaintext in requests
+  let newPinSalt = '';
+  let newPinHash = '';
+  if (params.type === 'pin_change') {
+    const trimmed = (params.newPinPlain || '').trim();
+    if (trimmed.length < 4 || trimmed.length > 32) {
+      throw new Error('Password/PIN must be between 4 and 32 characters.');
+    }
+    newPinSalt = createRandomSaltHex(16);
+    newPinHash = await hashSecretWithSalt(trimmed, newPinSalt);
+  }
+
+  let newPatternSalt = '';
+  let newPatternHash = '';
+  if (params.type === 'pattern_set') {
+    const nodes = params.newPatternNodes || [];
+    if (nodes.length < 4) {
+      throw new Error('Pattern must connect at least 4 dots.');
+    }
+    newPatternSalt = createRandomSaltHex(16);
+    newPatternHash = await hashSecretWithSalt(formatPatternSecret(nodes), newPatternSalt);
+  }
+
+  const payloadJson = params.payload ? JSON.stringify(params.payload).slice(0, 1500) : '';
+
+  const payload = {
+    id,
+    type: params.type,
+    targetPartnerId: clampString(params.targetPartnerId || '', SCHEMA_BOUNDS.maxProductId),
+    targetPartnerName: clampString(params.targetPartnerName || '', SCHEMA_BOUNDS.maxName),
+    targetProductId: clampString(params.targetProductId || '', SCHEMA_BOUNDS.maxProductId),
+    requestedByPartnerId: clampString(params.requestedBy.partnerId, SCHEMA_BOUNDS.maxProductId),
+    requestedByName: clampString(params.requestedBy.displayName, SCHEMA_BOUNDS.maxName),
+    summaryEn: clampString(params.summaryEn, 200),
+    summaryBn: clampString(params.summaryBn, 240),
+    newPinSalt,
+    newPinHash,
+    newPatternSalt,
+    newPatternHash,
+    payloadJson,
+    status: 'pending' as const,
+    decisionNote: '',
+    decidedByName: '',
+    createdAtMs,
+    decidedAtMs: 0,
+    createdBy: uid,
+    updatedBy: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const { syncedNow } = await withOfflineGrace(setDoc(doc(db, 'securityRequests', id), payload));
+    const request: ApprovalRequest = { ...payload, createdAt: null, updatedAt: null };
+    const cached = [request, ...loadOfflineSnapshot().approvalRequests.filter((r) => r.id !== id)].sort(
+      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
+    );
+    saveOfflineSnapshot({ approvalRequests: cached });
+    return { request, syncedNow };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `securityRequests/${id}`);
+  }
+}
+
+export async function approveSecurityRequest(
+  req: ApprovalRequest,
+  superAdmin: ActivePartnerSession,
+  decisionNote = '',
+): Promise<{ syncedNow: boolean }> {
+  const uid = requireVerifiedUid();
+  if (req.status !== 'pending') {
+    throw new Error('This request has already been processed.');
+  }
+
+  const batch = writeBatch(db);
+  const reqRef = doc(db, 'securityRequests', req.id);
+  const decidedAtMs = Date.now();
+  const cleanNote = clampString(decisionNote, 240);
+
+  let updatedCachedPartners: PartnerProfile[] | null = null;
+  let updatedCachedProducts: Product[] | null = null;
+
+  if (req.type === 'pin_change') {
+    if (!req.targetPartnerId || !req.newPinSalt || !req.newPinHash) {
+      throw new Error('Invalid PIN change payload.');
+    }
+    batch.update(doc(db, 'partners', req.targetPartnerId), {
+      pinSalt: req.newPinSalt,
+      pinHash: req.newPinHash,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
+      p.partnerId === req.targetPartnerId
+        ? { ...p, pinSalt: req.newPinSalt!, pinHash: req.newPinHash!, updatedBy: uid }
+        : p,
+    );
+  } else if (req.type === 'pattern_set') {
+    if (!req.targetPartnerId || !req.newPatternSalt || !req.newPatternHash) {
+      throw new Error('Invalid pattern payload.');
+    }
+    batch.update(doc(db, 'partners', req.targetPartnerId), {
+      patternSalt: req.newPatternSalt,
+      patternHash: req.newPatternHash,
+      hasPattern: true,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
+      p.partnerId === req.targetPartnerId
+        ? {
+            ...p,
+            patternSalt: req.newPatternSalt!,
+            patternHash: req.newPatternHash!,
+            hasPattern: true,
+            updatedBy: uid,
+          }
+        : p,
+    );
+  } else if (req.type === 'pattern_clear') {
+    if (!req.targetPartnerId) {
+      throw new Error('Invalid target partner.');
+    }
+    batch.update(doc(db, 'partners', req.targetPartnerId), {
+      patternSalt: '',
+      patternHash: '',
+      hasPattern: false,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCachedPartners = loadOfflineSnapshot().partners.map((p) =>
+      p.partnerId === req.targetPartnerId
+        ? { ...p, patternSalt: '', patternHash: '', hasPattern: false, updatedBy: uid }
+        : p,
+    );
+  } else if (req.type === 'product_create') {
+    const parsed = JSON.parse(req.payloadJson || '{}') as ProductInput;
+    const id = slugifyProductId(parsed.name || '');
+    if (!VALID_ID_REGEX.test(id) || id.length > SCHEMA_BOUNDS.maxProductId) {
+      throw new Error('Invalid product name in request.');
+    }
+    const productPayload = {
+      id,
+      name: clampString(parsed.name || '', SCHEMA_BOUNDS.maxName),
+      nameBn: clampString(parsed.nameBn || '', SCHEMA_BOUNDS.maxName),
+      category: clampString(parsed.category || 'Other', SCHEMA_BOUNDS.maxCategory),
+      price: sanitizeNumber(Number(parsed.price) || 0, 0, SCHEMA_BOUNDS.maxPrice),
+      isActive: Boolean(parsed.isActive),
+      sortOrder: sanitizeInt(Number(parsed.sortOrder) || 10, 0, SCHEMA_BOUNDS.maxSortOrder),
+      createdBy: uid,
+      updatedBy: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(doc(db, 'products', id), productPayload);
+    const created: Product = { ...productPayload, createdAt: null, updatedAt: null };
+    updatedCachedProducts = [
+      ...loadOfflineSnapshot().products.filter((p) => p.id !== id),
+      created,
+    ].sort((a, b) => a.sortOrder - b.sortOrder);
+  } else if (req.type === 'product_update') {
+    if (!req.targetProductId) throw new Error('Missing product ID.');
+    const parsed = JSON.parse(req.payloadJson || '{}') as ProductInput;
+    const patch = {
+      name: clampString(parsed.name || '', SCHEMA_BOUNDS.maxName),
+      nameBn: clampString(parsed.nameBn || '', SCHEMA_BOUNDS.maxName),
+      category: clampString(parsed.category || 'Other', SCHEMA_BOUNDS.maxCategory),
+      price: sanitizeNumber(Number(parsed.price) || 0, 0, SCHEMA_BOUNDS.maxPrice),
+      isActive: Boolean(parsed.isActive),
+      sortOrder: sanitizeInt(Number(parsed.sortOrder) || 10, 0, SCHEMA_BOUNDS.maxSortOrder),
+      updatedBy: uid,
+    };
+    batch.update(doc(db, 'products', req.targetProductId), {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCachedProducts = loadOfflineSnapshot()
+      .products.map((p) => (p.id === req.targetProductId ? { ...p, ...patch } : p))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  } else if (req.type === 'product_toggle') {
+    if (!req.targetProductId) throw new Error('Missing product ID.');
+    const parsed = JSON.parse(req.payloadJson || '{}') as { isActive?: boolean };
+    const nextActive = Boolean(parsed.isActive);
+    batch.update(doc(db, 'products', req.targetProductId), {
+      isActive: nextActive,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCachedProducts = loadOfflineSnapshot().products.map((p) =>
+      p.id === req.targetProductId ? { ...p, isActive: nextActive, updatedBy: uid } : p,
+    );
+  } else if (req.type === 'product_delete') {
+    if (!req.targetProductId) throw new Error('Missing product ID.');
+    batch.delete(doc(db, 'products', req.targetProductId));
+    updatedCachedProducts = loadOfflineSnapshot().products.filter(
+      (p) => p.id !== req.targetProductId,
+    );
+  }
+
+  batch.update(reqRef, {
+    status: 'approved',
+    decisionNote: cleanNote,
+    decidedByName: clampString(superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+    decidedAtMs,
+    updatedBy: uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    const { syncedNow } = await withOfflineGrace(batch.commit());
+    const cachedRequests = loadOfflineSnapshot().approvalRequests.map((item) =>
+      item.id === req.id
+        ? {
+            ...item,
+            status: 'approved' as const,
+            decisionNote: cleanNote,
+            decidedByName: superAdmin.displayName,
+            decidedAtMs,
+            updatedBy: uid,
+          }
+        : item,
+    );
+    saveOfflineSnapshot({
+      approvalRequests: cachedRequests,
+      ...(updatedCachedPartners ? { partners: updatedCachedPartners } : {}),
+      ...(updatedCachedProducts ? { products: updatedCachedProducts } : {}),
+    });
+    return { syncedNow };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `securityRequests/${req.id}`);
+  }
+}
+
+export async function rejectSecurityRequest(
+  req: ApprovalRequest,
+  superAdmin: ActivePartnerSession,
+  decisionNote = '',
+): Promise<{ syncedNow: boolean }> {
+  const uid = requireVerifiedUid();
+  if (req.status !== 'pending') {
+    throw new Error('This request has already been processed.');
+  }
+  const decidedAtMs = Date.now();
+  const cleanNote = clampString(decisionNote, 240);
+  try {
+    const { syncedNow } = await withOfflineGrace(
+      updateDoc(doc(db, 'securityRequests', req.id), {
+        status: 'rejected',
+        decisionNote: cleanNote,
+        decidedByName: clampString(superAdmin.displayName, SCHEMA_BOUNDS.maxName),
+        decidedAtMs,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    const cachedRequests = loadOfflineSnapshot().approvalRequests.map((item) =>
+      item.id === req.id
+        ? {
+            ...item,
+            status: 'rejected' as const,
+            decisionNote: cleanNote,
+            decidedByName: superAdmin.displayName,
+            decidedAtMs,
+            updatedBy: uid,
+          }
+        : item,
+    );
+    saveOfflineSnapshot({ approvalRequests: cachedRequests });
+    return { syncedNow };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `securityRequests/${req.id}`);
   }
 }
